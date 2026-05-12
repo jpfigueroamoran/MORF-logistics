@@ -4,13 +4,14 @@ import React, { useState, useEffect } from 'react';
 import { Truck, ArrowRight, Loader2, CheckCircle2, MapPin, Package, Weight, Anchor, Building2, User, Mail, Phone, Building } from 'lucide-react';
 import { db } from '@/lib/firebase';
 import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
-import { sendLeadEmail } from '@/app/actions/logistics';
+import { sendLeadEmail, processLeadAutomation } from '@/app/actions/logistics';
 
 type Phase = 'input' | 'analyzing' | 'results' | 'success';
 type Port = 'Lázaro Cárdenas' | 'Manzanillo' | '';
 
 export default function LogisticsCalculator() {
   const [phase, setPhase] = useState<Phase>('input');
+  const [cotizacionInfo, setCotizacionInfo] = useState<string | null>(null);
   
   // Phase 1: Operational Config
   const [port, setPort] = useState<Port>('');
@@ -77,6 +78,23 @@ export default function LogisticsCalculator() {
         destino: destination,
         configuracion: configuracionSCT
       });
+
+      // 🚀 Pipeline de Automatización: Ruta → Precio → CRM → IA → WhatsApp
+      const automationResult = await processLeadAutomation({
+        nombre: name,
+        empresa: company,
+        email: email,
+        telefono: phone,
+        puerto: port,
+        terminal: terminal,
+        destino: destination,
+        tipoContenedor: container,
+        pesoTon: parseFloat(weight)
+      });
+
+      if (automationResult.cotizacion) {
+        setCotizacionInfo(automationResult.cotizacion.precio);
+      }
 
       setPhase('success');
     } catch (error) {
@@ -331,7 +349,14 @@ export default function LogisticsCalculator() {
             <div className="p-16 md:p-24 flex flex-col items-center justify-center text-center animate-in zoom-in duration-500 bg-slate-50">
               <CheckCircle2 className="w-20 h-20 text-[#14B8A6] mb-6" />
               <h3 className="font-montserrat font-bold text-3xl text-slate-900 mb-4">Datos recibidos exitosamente.</h3>
-              <p className="text-slate-600 text-lg mb-10 max-w-lg">Un estratega operativo de MORF te contactará en menos de 10 minutos para confirmar tu asignación en {terminal}.</p>
+              {cotizacionInfo && (
+                <div className="bg-white border border-[#14B8A6]/30 rounded-2xl p-6 mb-6 max-w-md w-full">
+                  <p className="text-sm text-slate-500 font-medium uppercase tracking-wide mb-1">Estimación de Flete</p>
+                  <p className="font-montserrat font-bold text-2xl text-[#7C3AED]">{cotizacionInfo}</p>
+                  <p className="text-xs text-slate-400 mt-2">*Sujeto a confirmación de disponibilidad</p>
+                </div>
+              )}
+              <p className="text-slate-600 text-lg mb-10 max-w-lg">Un estratega operativo de MORF te contactará por WhatsApp en los próximos minutos para confirmar tu asignación en {terminal}.</p>
               <button 
                 onClick={resetAll}
                 className="bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-semibold py-3 px-8 rounded-full transition-all shadow-sm"
