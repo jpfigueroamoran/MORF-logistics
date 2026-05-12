@@ -13,7 +13,8 @@
  */
 
 import { Client, LocalAuth } from 'whatsapp-web.js';
-import qrcode from 'qrcode-terminal';
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const qrcode = require('qrcode-terminal');
 
 let clientInstance: Client | null = null;
 let isReady = false;
