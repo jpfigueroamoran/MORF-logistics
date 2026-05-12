@@ -1,10 +1,10 @@
 "use client";
 
 import React, { useState, useEffect } from 'react';
-import { Truck, ArrowRight, Loader2, CheckCircle2, MapPin, Package, Weight, Anchor, Building2, User, Mail, Phone, Building } from 'lucide-react';
+import { Truck, ArrowRight, Loader2, CheckCircle2, MapPin, Package, Weight, Anchor, Building2, User, Mail, Phone, Building, Shield, AlertTriangle, Wrench } from 'lucide-react';
 import { db } from '@/lib/firebase';
 import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
-import { sendLeadEmail, processLeadAutomation } from '@/app/actions/logistics';
+import { processLeadAutomation } from '@/app/actions/logistics';
 
 type Phase = 'input' | 'analyzing' | 'results' | 'success';
 type Port = 'Lázaro Cárdenas' | 'Manzanillo' | '';
@@ -19,6 +19,10 @@ export default function LogisticsCalculator() {
   const [container, setContainer] = useState<string>('');
   const [weight, setWeight] = useState<string>('');
   const [destination, setDestination] = useState<string>('');
+  const [configSCT, setConfigSCT] = useState<'sencillo' | 'full' | ''>('');
+  const [tipoCarga, setTipoCarga] = useState<string>('general');
+  const [seguro, setSeguro] = useState<string>('basico');
+  const [maniobras, setManiobras] = useState<string>('incluida');
 
   // Phase 2: Lead Data
   const [name, setName] = useState<string>('');
@@ -55,7 +59,7 @@ export default function LogisticsCalculator() {
     
     try {
       // Save to Firebase Firestore
-      await addDoc(collection(db, 'leads_transporte'), {
+      const leadDocRef = await addDoc(collection(db, 'leads_transporte'), {
         puerto: port,
         terminal: terminal,
         tipoContenedor: container,
@@ -65,21 +69,11 @@ export default function LogisticsCalculator() {
         empresa: company,
         email: email,
         telefono: phone,
+        botActive: true, // Habilitar el bot de WhatsApp por defecto
         createdAt: serverTimestamp()
       });
 
-      // Send Automated Email via Resend Server Action
-      const configuracionSCT = weightNum > 22 ? 'Tractocamión Full (Doble Articulado)' : 'Tractocamión Sencillo';
-      
-      await sendLeadEmail({
-        email: email,
-        empresa: company,
-        origen: `${port} - ${terminal}`,
-        destino: destination,
-        configuracion: configuracionSCT
-      });
-
-      // 🚀 Pipeline de Automatización: Ruta → Precio → CRM → IA → WhatsApp
+      // 🚀 Pipeline: Email → Notion CRM → Log
       const automationResult = await processLeadAutomation({
         nombre: name,
         empresa: company,
@@ -89,8 +83,24 @@ export default function LogisticsCalculator() {
         terminal: terminal,
         destino: destination,
         tipoContenedor: container,
-        pesoTon: parseFloat(weight)
+        pesoTon: parseFloat(weight),
+        configSCT: configSCT,
+        tipoCarga: tipoCarga,
+        seguro: seguro,
+        maniobras: maniobras,
+        precioEstimado: precioEstimado,
+        distanciaKm: distanciaKm
       });
+
+      // Vincular el ID de Notion al documento de Firebase
+      if (automationResult.notionPageId) {
+        try {
+          const { doc, updateDoc } = await import('firebase/firestore');
+          await updateDoc(leadDocRef, { notionPageId: automationResult.notionPageId });
+        } catch (e) {
+          console.error("Error al actualizar notionPageId en Firebase:", e);
+        }
+      }
 
       if (automationResult.cotizacion) {
         setCotizacionInfo(automationResult.cotizacion.precio);
@@ -104,14 +114,51 @@ export default function LogisticsCalculator() {
     }
   };
 
-  const weightNum = parseFloat(weight);
-  const isHeavyWeight = weightNum > 22;
+  const weightNum = parseFloat(weight) || 0;
+  const isHeavyWeight = configSCT === 'full';
+
+  // Tabla de distancias para cálculo de precio en pantalla
+  const distancias: Record<string, Record<string, number>> = {
+    'lázaro cárdenas': { 'querétaro': 520, 'queretaro': 520, 'cdmx': 650, 'ciudad de méxico': 650, 'mexico': 650, 'guadalajara': 550, 'monterrey': 1100, 'león': 560, 'leon': 560, 'puebla': 700, 'toluca': 550, 'morelia': 380, 'aguascalientes': 620, 'celaya': 490, 'bajío': 530, 'bajio': 530, 'silao': 530, 'slp': 680, 'san luis': 680, 'irapuato': 510, 'salamanca': 500 },
+    'manzanillo': { 'querétaro': 620, 'queretaro': 620, 'cdmx': 780, 'ciudad de méxico': 780, 'mexico': 780, 'guadalajara': 310, 'monterrey': 1050, 'león': 460, 'leon': 460, 'puebla': 850, 'toluca': 680, 'morelia': 470, 'aguascalientes': 420, 'celaya': 520, 'bajío': 430, 'bajio': 430, 'silao': 430, 'slp': 600, 'san luis': 600, 'irapuato': 440, 'salamanca': 450 }
+  };
+
+  // Buscar distancia
+  const getDistancia = (): number => {
+    const puertoKey = port.toLowerCase();
+    const destKey = destination.toLowerCase().trim();
+    const puertoDist = distancias[puertoKey];
+    if (!puertoDist) return 600; // fallback
+    for (const [ciudad, km] of Object.entries(puertoDist)) {
+      if (destKey.includes(ciudad) || ciudad.includes(destKey)) return km;
+    }
+    return 600; // fallback promedio
+  };
+
+  const distanciaKm = getDistancia();
+  const tarifaMax = isHeavyWeight ? 120 : 85;
+  const casetasEst = Math.round(distanciaKm * 1.8);
+  const maniobraBase = 2500;
+
+  // Sobrecargos
+  const recargoCarga = tipoCarga === 'peligrosa' ? 0.25 : tipoCarga === 'refrigerada' ? 0.18 : tipoCarga === 'sobredimensionada' ? 0.30 : 0;
+  const recargoSeguro = seguro === 'premium' ? 3500 : seguro === 'cobertura_total' ? 6800 : 0;
+  const recargoManiobras = maniobras === 'carga_descarga' ? 4500 : maniobras === 'crossdock' ? 7500 : 0;
+
+  const fleteBase = Math.round(distanciaKm * tarifaMax);
+  const sobrecargoCarga = Math.round(fleteBase * recargoCarga);
+  const precioEstimado = fleteBase + casetasEst + maniobraBase + sobrecargoCarga + recargoSeguro + recargoManiobras;
+  const formatMXN = (n: number) => new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN', maximumFractionDigits: 0 }).format(n);
 
   const resetAll = () => {
     setPhase('input');
     setPort('');
     setContainer('');
     setWeight('');
+    setConfigSCT('');
+    setTipoCarga('general');
+    setSeguro('basico');
+    setManiobras('incluida');
     setDestination('');
     setName('');
     setCompany('');
@@ -230,10 +277,97 @@ export default function LogisticsCalculator() {
                   </div>
                 </div>
 
+                {/* Configuración SCT: Sencillo o Full */}
+                <div className="p-6 bg-slate-50 rounded-2xl border border-slate-100">
+                  <label className="flex items-center gap-2 text-sm font-semibold text-slate-900 mb-4">
+                    <Truck className="w-5 h-5 text-[#7C3AED]" /> Configuración de Equipo
+                  </label>
+                  <div className="grid grid-cols-2 gap-4">
+                    <button
+                      type="button"
+                      onClick={() => setConfigSCT('sencillo')}
+                      className={`relative py-5 px-4 rounded-xl border-2 text-left transition-all ${
+                        configSCT === 'sencillo'
+                          ? 'border-[#14B8A6] bg-[#14B8A6]/5'
+                          : 'border-slate-200 hover:border-[#14B8A6]/30 bg-white'
+                      }`}
+                    >
+                      <span className="text-2xl block mb-2">🚚</span>
+                      <span className={`font-bold text-lg block ${configSCT === 'sencillo' ? 'text-[#14B8A6]' : 'text-slate-800'}`}>SENCILLO</span>
+                      <span className="text-xs text-slate-500 block mt-1">Hasta 22 Ton · Caja seca / Plataforma</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfigSCT('full')}
+                      className={`relative py-5 px-4 rounded-xl border-2 text-left transition-all ${
+                        configSCT === 'full'
+                          ? 'border-[#7C3AED] bg-[#7C3AED]/5'
+                          : 'border-slate-200 hover:border-[#7C3AED]/30 bg-white'
+                      }`}
+                    >
+                      <span className="text-2xl block mb-2">🚛</span>
+                      <span className={`font-bold text-lg block ${configSCT === 'full' ? 'text-[#7C3AED]' : 'text-slate-800'}`}>FULL</span>
+                      <span className="text-xs text-slate-500 block mt-1">Más de 22 Ton · Doble Articulado</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Variables adicionales */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                  {/* Tipo de Carga */}
+                  <div>
+                    <label className="flex items-center gap-2 text-sm font-semibold text-slate-900 mb-3">
+                      <AlertTriangle className="w-4 h-4 text-[#7C3AED]" /> Tipo de Carga
+                    </label>
+                    <select
+                      value={tipoCarga}
+                      onChange={(e) => setTipoCarga(e.target.value)}
+                      className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-[#7C3AED] focus:border-[#7C3AED] outline-none bg-white text-sm"
+                    >
+                      <option value="general">General (Sin recargo)</option>
+                      <option value="peligrosa">Peligrosa / HAZMAT (+25%)</option>
+                      <option value="refrigerada">Refrigerada (+18%)</option>
+                      <option value="sobredimensionada">Sobredimensionada (+30%)</option>
+                    </select>
+                  </div>
+
+                  {/* Seguro */}
+                  <div>
+                    <label className="flex items-center gap-2 text-sm font-semibold text-slate-900 mb-3">
+                      <Shield className="w-4 h-4 text-[#7C3AED]" /> Seguro de Carga
+                    </label>
+                    <select
+                      value={seguro}
+                      onChange={(e) => setSeguro(e.target.value)}
+                      className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-[#7C3AED] focus:border-[#7C3AED] outline-none bg-white text-sm"
+                    >
+                      <option value="basico">Básico (Incluido)</option>
+                      <option value="premium">Premium (+$3,500)</option>
+                      <option value="cobertura_total">Cobertura Total (+$6,800)</option>
+                    </select>
+                  </div>
+
+                  {/* Maniobras */}
+                  <div>
+                    <label className="flex items-center gap-2 text-sm font-semibold text-slate-900 mb-3">
+                      <Wrench className="w-4 h-4 text-[#7C3AED]" /> Maniobras
+                    </label>
+                    <select
+                      value={maniobras}
+                      onChange={(e) => setManiobras(e.target.value)}
+                      className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-[#7C3AED] focus:border-[#7C3AED] outline-none bg-white text-sm"
+                    >
+                      <option value="incluida">Maniobra terminal (Incluida)</option>
+                      <option value="carga_descarga">Carga + Descarga (+$4,500)</option>
+                      <option value="crossdock">Cross-dock (+$7,500)</option>
+                    </select>
+                  </div>
+                </div>
+
                 <div className="pt-6 border-t border-slate-100 flex justify-end">
                   <button
                     type="submit"
-                    disabled={!port || !terminal || !container || !weight || !destination}
+                    disabled={!port || !terminal || !container || !weight || !destination || !configSCT}
                     className="w-full md:w-auto bg-[#7C3AED] hover:bg-[#6D28D9] disabled:bg-[#7C3AED]/50 text-white font-semibold text-lg py-4 px-10 rounded-full transition-all flex items-center justify-center gap-2"
                   >
                     Evaluar Viabilidad SCT <ArrowRight className="w-5 h-5" />
@@ -256,22 +390,77 @@ export default function LogisticsCalculator() {
           {phase === 'results' && (
             <div className="animate-in fade-in zoom-in-95 duration-500">
               
-              {/* Resultado SCT */}
+              {/* Resultado SCT + Cotización */}
               <div className="bg-slate-900 text-white p-8 md:p-12 border-b border-slate-800">
-                <div className="flex flex-col md:flex-row items-center gap-6">
+                <div className="flex flex-col md:flex-row items-center gap-6 mb-8">
                   <div className="bg-slate-800 p-4 rounded-full">
                     <Truck className="w-10 h-10 text-[#14B8A6]" />
                   </div>
                   <div className="text-center md:text-left">
                     <h3 className="text-slate-400 font-medium mb-1">Configuración SCT Recomendada</h3>
-                    <p className="font-montserrat font-bold text-2xl md:text-3xl text-[#14B8A6]">
-                      {isHeavyWeight ? 'Tractocamión Full (Doble Articulado)' : 'Tractocamión Sencillo'}
-                    </p>
+                    <div className="flex items-center gap-3 justify-center md:justify-start">
+                      <span className={`inline-block px-4 py-1.5 rounded-full text-sm font-bold ${
+                        isHeavyWeight 
+                          ? 'bg-purple-500/20 text-purple-300 border border-purple-500/30' 
+                          : 'bg-teal-500/20 text-teal-300 border border-teal-500/30'
+                      }`}>
+                        {isHeavyWeight ? '🚛 FULL' : '🚚 SENCILLO'}
+                      </span>
+                      <p className="font-montserrat font-bold text-xl md:text-2xl text-[#14B8A6]">
+                        {isHeavyWeight ? 'Tractocamión Doble Articulado' : 'Tractocamión Sencillo'}
+                      </p>
+                    </div>
                     {isHeavyWeight && (
                       <p className="text-sm text-slate-300 mt-2">
-                        * Debido al peso ingresado ({weight} Ton), la normatividad exige configuración Full.
+                        * Peso de {weight} Ton &gt; 22 Ton. La NOM-012-SCT exige configuración Full.
                       </p>
                     )}
+                  </div>
+                </div>
+
+                {/* Cotización Estimada */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+                  <div className="bg-slate-800/50 rounded-xl p-5 border border-slate-700">
+                    <p className="text-slate-400 text-xs uppercase tracking-wider mb-1">Ruta</p>
+                    <p className="font-semibold text-white">{port} → {destination}</p>
+                    <p className="text-slate-400 text-sm mt-1">{distanciaKm} km</p>
+                  </div>
+                  <div className="bg-[#14B8A6]/10 rounded-xl p-5 border border-[#14B8A6]/30">
+                    <p className="text-[#14B8A6] text-xs uppercase tracking-wider font-bold mb-1">Flete Estimado</p>
+                    <p className="font-montserrat font-bold text-2xl text-white">
+                      {formatMXN(precioEstimado)}
+                    </p>
+                    <p className="text-slate-400 text-xs mt-1">+ IVA</p>
+                  </div>
+                  <div className="bg-[#7C3AED]/20 rounded-xl p-5 border border-[#7C3AED]/30">
+                    <p className="text-[#7C3AED] text-xs uppercase tracking-wider font-bold mb-1">Configuración</p>
+                    <p className="font-montserrat font-bold text-xl text-white">
+                      {isHeavyWeight ? '🚛 FULL' : '🚚 SENCILLO'}
+                    </p>
+                    <p className="text-slate-400 text-xs mt-1">{weight} Ton · {container}</p>
+                  </div>
+                </div>
+
+                {/* Desglose de Costos */}
+                <div className="bg-slate-800/30 rounded-xl p-5 border border-slate-700">
+                  <p className="text-slate-400 text-xs uppercase tracking-wider font-bold mb-3">Desglose</p>
+                  <div className="space-y-2 text-sm">
+                    <div className="flex justify-between"><span className="text-slate-400">Flete base ({distanciaKm} km × ${tarifaMax}/km)</span><span className="text-white">{formatMXN(fleteBase)}</span></div>
+                    <div className="flex justify-between"><span className="text-slate-400">Casetas estimadas</span><span className="text-white">{formatMXN(casetasEst)}</span></div>
+                    <div className="flex justify-between"><span className="text-slate-400">Maniobra en terminal</span><span className="text-white">{formatMXN(maniobraBase)}</span></div>
+                    {sobrecargoCarga > 0 && (
+                      <div className="flex justify-between"><span className="text-amber-400">⚠ Recargo {tipoCarga} (+{Math.round(recargoCarga*100)}%)</span><span className="text-amber-400">+{formatMXN(sobrecargoCarga)}</span></div>
+                    )}
+                    {recargoSeguro > 0 && (
+                      <div className="flex justify-between"><span className="text-blue-400">🛡 Seguro {seguro === 'premium' ? 'Premium' : 'Cobertura Total'}</span><span className="text-blue-400">+{formatMXN(recargoSeguro)}</span></div>
+                    )}
+                    {recargoManiobras > 0 && (
+                      <div className="flex justify-between"><span className="text-purple-400">🔧 {maniobras === 'carga_descarga' ? 'Carga + Descarga' : 'Cross-dock'}</span><span className="text-purple-400">+{formatMXN(recargoManiobras)}</span></div>
+                    )}
+                    <div className="border-t border-slate-600 pt-2 mt-2 flex justify-between font-bold">
+                      <span className="text-[#14B8A6]">TOTAL ESTIMADO</span>
+                      <span className="text-[#14B8A6] text-lg">{formatMXN(precioEstimado)}</span>
+                    </div>
                   </div>
                 </div>
               </div>

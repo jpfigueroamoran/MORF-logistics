@@ -1,4 +1,3 @@
-import DashboardPreview from "@/components/DashboardPreview";
 import Link from "next/link";
 import { LayoutDashboard, ShieldAlert, MessageCircle } from "lucide-react";
 
@@ -53,8 +52,19 @@ export default function Home() {
           <div className="absolute top-0 left-1/2 -translate-x-1/2 w-full max-w-3xl h-full bg-gradient-to-b from-purple-50/50 to-transparent -z-10 blur-3xl"></div>
         </section>
 
-        {/* Visual Mockup */}
-        <DashboardPreview />
+        {/* Visual Mockup - Real Screenshot */}
+        <div className="relative max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 pb-24 -mt-10 z-20">
+          {/* Decorative Glow */}
+          <div className="absolute inset-0 bg-gradient-to-r from-purple-500/20 to-teal-500/20 blur-[100px] -z-10 rounded-full"></div>
+          
+          <div className="bg-slate-800/5 p-2 md:p-3 rounded-[2rem] border border-slate-200/50 backdrop-blur-xl shadow-2xl">
+            <img 
+              src="/dashboard-screenshot.png" 
+              alt="MORF Logistics Torre de Control" 
+              className="rounded-3xl border border-slate-200 shadow-lg w-full object-cover"
+            />
+          </div>
+        </div>
 
         {/* --- DIFERENCIADORES TECNOLÓGICOS --- */}
         <section className="py-24 bg-white border-y border-slate-100">

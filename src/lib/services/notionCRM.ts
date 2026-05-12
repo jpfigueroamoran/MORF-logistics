@@ -1,116 +1,173 @@
 /**
- * Notion CRM Service
- * Inyecta leads calificados como páginas en una base de datos de Notion.
- * Costo: $0 (API gratuita ilimitada para integraciones internas)
+ * ═══════════════════════════════════════════════════════════════
+ * MORF Logistics - Notion CRM Service
+ * ═══════════════════════════════════════════════════════════════
+ * 
+ * Helper aislado para inyectar leads en la base de datos CRM de Notion.
+ * Se invoca desde logistics.ts (Server Action) después de Firebase y Resend.
+ * 
+ * Si Notion falla, el error se contiene aquí. Nunca bloquea el flujo principal.
+ * 
+ * Dependencia: @notionhq/client
+ * Variables: NOTION_API_KEY, NOTION_DATABASE_ID
+ * Costo: $0 (API gratuita ilimitada)
+ * ═══════════════════════════════════════════════════════════════
  */
 
 import { Client } from '@notionhq/client';
 
-const notion = new Client({
-  auth: process.env.NOTION_API_KEY
-});
+// Inicialización lazy: solo se instancia si las keys existen
+const notion = process.env.NOTION_API_KEY
+  ? new Client({ auth: process.env.NOTION_API_KEY })
+  : null;
 
 const DATABASE_ID = process.env.NOTION_DATABASE_ID || '';
 
+// ─────────────────────────────────────────────
+// TIPOS
+// ─────────────────────────────────────────────
 export interface NotionLeadData {
-  nombre: string;
-  empresa: string;
-  telefono: string;
-  email: string;
-  ruta: string;           // "Lázaro Cárdenas → Querétaro"
-  configuracion: string;  // "Tractocamión Sencillo" | "Full"
-  distancia_km: number;
-  precioEstimado: string; // "$38,000 - $44,000 MXN"
-  precioPromedio: number;
+  nombre: string;           // Nombre del contacto
+  empresa: string;          // Empresa / Forwarder
+  email: string;            // Correo Corporativo
+  telefono: string;         // Teléfono WhatsApp
+  puerto: string;           // "Manzanillo" | "Lázaro Cárdenas"
+  destino: string;          // Ciudad destino
+  configuracion: string;    // "Tractocamión Sencillo" | "Tractocamión Full (Doble Articulado)"
+  distancia_km: number;     // KM estimados
+  precioEstimado: string;   // "$48,200 MXN" (display)
+  precioPromedio: number;   // 48200 (numérico)
+  tipoCarga?: string;       // "general" | "peligrosa" | "refrigerada" | "sobredimensionada"
+  seguro?: string;          // "basico" | "premium" | "cobertura_total"
+  maniobras?: string;       // "incluida" | "carga_descarga" | "crossdock"
 }
 
+export interface NotionResult {
+  success: boolean;
+  pageId?: string;
+  error?: string;
+}
+
+// ─────────────────────────────────────────────
+// CREAR LEAD EN NOTION
+// ─────────────────────────────────────────────
 /**
- * Crea una nueva página (registro) en la base de datos CRM de Notion.
+ * Crea una nueva página en la base de datos CRM de Notion.
  * 
- * IMPORTANTE: La base de datos en Notion debe tener estas propiedades (columnas):
- * - Nombre (title)
- * - Empresa (rich_text)
- * - Teléfono (phone_number)
- * - Email (email)
- * - Ruta (rich_text)
- * - Configuración (select)
- * - Distancia KM (number)
- * - Precio Estimado (rich_text)
- * - Precio Promedio (number)
- * - Estatus (select) → valores: "Nuevo Lead Caliente", "Contactado", "En Negociación", "Cerrado"
+ * MAPEO DE PROPIEDADES (debe coincidir con la BD de Notion):
+ * - "Nombre del Contacto" → title
+ * - "Empresa / Forwarder" → rich_text
+ * - "Correo Corporativo"  → email
+ * - "Teléfono WhatsApp"   → phone_number
+ * - "Puerto de Origen"    → select
+ * - "Destino Final"       → rich_text
+ * - "Configuración de Equipo" → select
+ * - "Distancia KM"        → number
+ * - "Precio Estimado"     → rich_text
+ * - "Precio Promedio"     → number
+ * - "Tipo de Carga"       → select
+ * - "Seguro"              → select
+ * - "Maniobras"           → select
+ * - "Estatus"             → select → "Nuevo Lead Caliente"
  */
-export async function createNotionLead(lead: NotionLeadData): Promise<{ success: boolean; pageId?: string; error?: string }> {
-  if (!process.env.NOTION_API_KEY || !DATABASE_ID) {
-    console.warn('⚠️ NOTION_API_KEY o NOTION_DATABASE_ID no configuradas. Omitiendo CRM.');
+export async function createNotionLead(lead: NotionLeadData): Promise<NotionResult> {
+  // Guard: si no hay configuración, salir silenciosamente
+  if (!notion || !DATABASE_ID) {
+    console.warn('⚠️ Notion: NOTION_API_KEY o NOTION_DATABASE_ID no configuradas. Omitiendo CRM.');
     return { success: false, error: 'Notion no configurado' };
   }
 
   try {
+    // Construir propiedades base (siempre presentes)
+    const properties: Record<string, any> = {
+      'Nombre del Contacto': {
+        title: [{ text: { content: lead.nombre } }]
+      },
+      'Empresa / Forwarder': {
+        rich_text: [{ text: { content: lead.empresa } }]
+      },
+      'Correo Corporativo': {
+        email: lead.email
+      },
+      'Teléfono WhatsApp': {
+        phone_number: lead.telefono
+      },
+      'Puerto de Origen': {
+        select: { name: lead.puerto }
+      },
+      'Destino Final': {
+        rich_text: [{ text: { content: lead.destino } }]
+      },
+      'Configuración de Equipo': {
+        select: { name: lead.configuracion }
+      },
+      'Distancia KM': {
+        number: lead.distancia_km
+      },
+      'Precio Estimado': {
+        rich_text: [{ text: { content: lead.precioEstimado } }]
+      },
+      'Precio Promedio': {
+        number: lead.precioPromedio
+      },
+      'Estatus': {
+        select: { name: 'Nuevo Lead Caliente' }
+      }
+    };
+
+    // Propiedades opcionales (solo si tienen valor)
+    if (lead.tipoCarga && lead.tipoCarga !== 'general') {
+      properties['Tipo de Carga'] = {
+        select: { name: lead.tipoCarga === 'peligrosa' ? 'Peligrosa / HAZMAT' : lead.tipoCarga === 'refrigerada' ? 'Refrigerada' : 'Sobredimensionada' }
+      };
+    }
+
+    if (lead.seguro && lead.seguro !== 'basico') {
+      properties['Seguro'] = {
+        select: { name: lead.seguro === 'premium' ? 'Premium' : 'Cobertura Total' }
+      };
+    }
+
+    if (lead.maniobras && lead.maniobras !== 'incluida') {
+      properties['Maniobras'] = {
+        select: { name: lead.maniobras === 'carga_descarga' ? 'Carga + Descarga' : 'Cross-dock' }
+      };
+    }
+
     const response = await notion.pages.create({
       parent: { database_id: DATABASE_ID },
-      icon: {
-        type: 'emoji',
-        emoji: '🚛'
-      },
-      properties: {
-        // "Nombre" debe ser la propiedad de tipo "title" en tu base de datos
-        'Nombre': {
-          title: [
-            {
-              text: { content: lead.nombre }
-            }
-          ]
-        },
-        'Empresa': {
-          rich_text: [
-            {
-              text: { content: lead.empresa }
-            }
-          ]
-        },
-        'Teléfono': {
-          phone_number: lead.telefono
-        },
-        'Email': {
-          email: lead.email
-        },
-        'Ruta': {
-          rich_text: [
-            {
-              text: { content: lead.ruta }
-            }
-          ]
-        },
-        'Configuración': {
-          select: {
-            name: lead.configuracion
-          }
-        },
-        'Distancia KM': {
-          number: lead.distancia_km
-        },
-        'Precio Estimado': {
-          rich_text: [
-            {
-              text: { content: lead.precioEstimado }
-            }
-          ]
-        },
-        'Precio Promedio': {
-          number: lead.precioPromedio
-        },
-        'Estatus': {
-          select: {
-            name: 'Nuevo Lead Caliente'
-          }
-        }
-      }
+      icon: { type: 'emoji', emoji: '🚛' },
+      properties
     });
 
-    console.log('✅ Lead inyectado en Notion CRM:', response.id);
+    console.log('✅ Notion CRM: Lead registrado →', response.id);
     return { success: true, pageId: response.id };
   } catch (error: any) {
-    console.error('❌ Error al crear página en Notion:', error?.message || error);
+    console.error('❌ Notion CRM Error:', error?.message || error);
     return { success: false, error: error?.message || 'Error desconocido' };
+  }
+}
+
+// ─────────────────────────────────────────────
+// ACTUALIZAR ESTATUS (para Human Handoff)
+// ─────────────────────────────────────────────
+export async function updateNotionLeadStatus(
+  pageId: string,
+  nuevoEstatus: string
+): Promise<NotionResult> {
+  if (!notion) return { success: false, error: 'Notion no configurado' };
+
+  try {
+    await notion.pages.update({
+      page_id: pageId,
+      properties: {
+        'Estatus': { select: { name: nuevoEstatus } }
+      }
+    });
+    console.log(`✅ Notion: Estatus actualizado → "${nuevoEstatus}"`);
+    return { success: true, pageId };
+  } catch (error: any) {
+    console.error('❌ Notion Update Error:', error?.message);
+    return { success: false, error: error?.message };
   }
 }

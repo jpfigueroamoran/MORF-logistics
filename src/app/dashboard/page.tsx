@@ -1,294 +1,335 @@
 "use client";
 
-import React, { useState, useEffect } from 'react';
-import { Map, FileText, Package, Calendar, MapPin, ExternalLink, Loader2, ShieldAlert, CloudRain, AlertTriangle, ShieldCheck, Sun, MessageCircle, Phone } from 'lucide-react';
-import { db, auth } from '@/lib/firebase';
-import { collection, query, where, onSnapshot } from 'firebase/firestore';
+import React, { useState } from 'react';
+import { 
+  PackageCheck, Clock, TrendingDown, Timer,
+  MapPin, Navigation, FileText, Download, CheckCircle2,
+  AlertCircle, ChevronRight, BarChart3, Truck, Building
+} from 'lucide-react';
+import { 
+  AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
+  BarChart, Bar
+} from 'recharts';
 
-interface Viaje {
-  id: string;
-  origen: string;
-  destino: string;
-  estatus: 'En Puerto' | 'En Tránsito' | 'Entregado' | string;
-  cartaPorteUrl: string;
-  cuentaEspejoUrl: string;
-  fechaEstimada: string;
-  contenedor: string;
-}
+// ═══════════════════════════════════════════
+// MOCK DATA
+// ═══════════════════════════════════════════
 
-const LiveWeather = ({ origen }: { origen: string }) => {
-  const [weather, setWeather] = useState<{ temp: number; description: string; isRaining: boolean } | null>(null);
+const monthlyVolume = [
+  { name: 'Ene', contenedores: 15 },
+  { name: 'Feb', contenedores: 22 },
+  { name: 'Mar', contenedores: 28 },
+  { name: 'Abr', contenedores: 35 },
+  { name: 'May', contenedores: 42 },
+  { name: 'Jun', contenedores: 50 },
+];
 
-  useEffect(() => {
-    const fetchWeather = async () => {
-      // Coordenadas base
-      let lat = 17.95; // Lázaro Cárdenas
-      let lon = -102.20;
-      if (origen.toLowerCase().includes('manzanillo')) {
-        lat = 19.05;
-        lon = -104.31;
-      }
-      
-      try {
-        const res = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current_weather=true`);
-        const data = await res.json();
-        const code = data.current_weather.weathercode;
-        const temp = data.current_weather.temperature;
-        
-        let desc = 'Despejado';
-        let isRaining = false;
-        if (code >= 1 && code <= 3) desc = 'Nublado';
-        else if (code >= 45 && code <= 48) desc = 'Niebla';
-        else if (code >= 51 && code <= 67) { desc = 'Lluvia'; isRaining = true; }
-        else if (code >= 80 && code <= 99) { desc = 'Tormenta'; isRaining = true; }
-        
-        setWeather({ temp, description: desc, isRaining });
-      } catch (err) {
-        console.error("Error fetching weather:", err);
-        setWeather({ temp: 28, description: 'Despejado', isRaining: false }); // Fallback
-      }
-    };
-    fetchWeather();
-  }, [origen]);
+const activeTrips = [
+  {
+    id: 'TRP-8492',
+    origen: 'Lázaro Cárdenas, MICH',
+    destino: 'Querétaro, QRO',
+    contenedor: 'MSKU-893021-4',
+    estatus: 'En Tránsito (Autopista Siglo XXI)',
+    progreso: 65,
+    eta: '14:30 HRS',
+    tipo: 'Sencillo',
+    alerta: null
+  },
+  {
+    id: 'TRP-8493',
+    origen: 'Manzanillo, COL',
+    destino: 'Ciudad de México, CDMX',
+    contenedor: 'CMAU-449201-8 / HLXU-119283-0',
+    estatus: 'Cargando en Terminal (Contecon)',
+    progreso: 15,
+    eta: 'Mañana 08:00 HRS',
+    tipo: 'Full',
+    alerta: 'Retraso menor en aduana'
+  }
+];
 
-  if (!weather) return <span className="text-sm font-semibold text-slate-400 animate-pulse">Consultando satélite...</span>;
+const historyTrips = [
+  { id: 'TRP-8450', fecha: '10 May 2026', ruta: 'Manzanillo → León', config: 'Full', status: 'Entregado a tiempo' },
+  { id: 'TRP-8432', fecha: '05 May 2026', ruta: 'Lázaro Cárdenas → CDMX', config: 'Sencillo', status: 'Entregado a tiempo' },
+  { id: 'TRP-8411', fecha: '28 Abr 2026', ruta: 'Manzanillo → Monterrey', config: 'Full', status: 'Entregado con retraso' },
+  { id: 'TRP-8395', fecha: '22 Abr 2026', ruta: 'Lázaro Cárdenas → Querétaro', config: 'Sencillo', status: 'Entregado a tiempo' },
+];
 
-  return (
-    <>
-      {weather.isRaining ? <CloudRain className="w-5 h-5 text-blue-500" /> : <Sun className="w-5 h-5 text-amber-500" />}
-      <span className="text-sm font-semibold text-slate-700">
-        {weather.temp}°C - {weather.description}
-      </span>
-    </>
-  );
-};
+// ═══════════════════════════════════════════
+// COMPONENT
+// ═══════════════════════════════════════════
 
 export default function DashboardPage() {
-  const [viajes, setViajes] = useState<Viaje[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    // Solo cargamos la data si hay un usuario autenticado
-    const unsubscribeAuth = auth.onAuthStateChanged((user) => {
-      if (user) {
-        // Escucha en tiempo real (onSnapshot) la colección 'viajes' filtrada por el ID del cliente
-        const q = query(collection(db, 'viajes'), where('clienteId', '==', user.uid));
-        
-        const unsubscribeSnapshot = onSnapshot(q, (querySnapshot) => {
-          const viajesData: Viaje[] = [];
-          querySnapshot.forEach((doc) => {
-            viajesData.push({ id: doc.id, ...doc.data() } as Viaje);
-          });
-          
-          setViajes(viajesData);
-          setLoading(false);
-        }, (error) => {
-          console.error("Error al obtener viajes desde Firebase:", error);
-          setLoading(false);
-        });
-
-        // Limpiamos el listener al desmontar
-        return () => unsubscribeSnapshot();
-      } else {
-        setLoading(false);
-      }
-    });
-
-    return () => unsubscribeAuth();
-  }, []);
-
-  const getBadgeColor = (estatus: string) => {
-    switch (estatus) {
-      case 'En Tránsito': return 'bg-teal-100 text-teal-800 border-teal-200';
-      case 'En Puerto': return 'bg-amber-100 text-amber-800 border-amber-200';
-      case 'Entregado': return 'bg-slate-200 text-slate-700 border-slate-300';
-      default: return 'bg-slate-100 text-slate-600 border-slate-200';
-    }
-  };
-
-  if (loading) {
-    return (
-      <div className="flex flex-col items-center justify-center h-64 mt-10">
-        <Loader2 className="w-10 h-10 text-[#7C3AED] animate-spin mb-4" />
-        <p className="text-slate-500 font-medium">Sincronizando con la Torre de Control...</p>
-      </div>
-    );
-  }
-
   return (
-    <div className="max-w-6xl mx-auto">
+    <div className="min-h-screen bg-slate-50 font-sans pb-20">
       
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-8 gap-4">
-        <div>
-          <h2 className="font-montserrat font-bold text-2xl text-slate-900">Mis Viajes Activos</h2>
-          <p className="text-slate-600">Monitorea y gestiona tus contenedores de importación en tiempo real.</p>
+      {/* HEADER DE LA TORRE DE CONTROL */}
+      <div className="bg-white border-b border-slate-200 sticky top-0 z-30">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="flex justify-between items-center h-20">
+            <div>
+              <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
+                <BarChart3 className="text-purple-600 w-7 h-7" />
+                Torre de Control <span className="font-light text-slate-400 hidden sm:inline">| Sentinel Intelligence</span>
+              </h1>
+            </div>
+            <div className="flex items-center gap-4">
+              <div className="hidden sm:block text-right">
+                <p className="text-sm font-semibold text-slate-900">Grupo Logístico Apex</p>
+                <p className="text-xs text-slate-500">ID Cliente: CLI-9938</p>
+              </div>
+              <div className="w-10 h-10 rounded-full bg-purple-100 flex items-center justify-center border border-purple-200">
+                <Building className="w-5 h-5 text-purple-600" />
+              </div>
+            </div>
+          </div>
         </div>
-        <button className="bg-[#7C3AED] hover:bg-[#6D28D9] text-white py-2.5 px-6 rounded-full font-medium transition-colors shadow-sm whitespace-nowrap">
-          + Solicitar Nuevo Flete
-        </button>
       </div>
 
-      {viajes.length === 0 ? (
-        <div className="bg-white border border-dashed border-slate-300 rounded-2xl p-12 text-center">
-          <Package className="w-12 h-12 text-slate-300 mx-auto mb-4" />
-          <h3 className="font-montserrat font-bold text-xl text-slate-800 mb-2">No tienes viajes activos</h3>
-          <p className="text-slate-500 mb-6">Actualmente no hay ningún viaje asignado a tu cuenta corporativa.</p>
-          <button className="text-[#7C3AED] font-semibold hover:underline">Cotizar un nuevo flete &rarr;</button>
-        </div>
-      ) : (
-        <div className="space-y-6">
-          {viajes.map((viaje) => (
-            <div key={viaje.id} className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden hover:shadow-md transition-shadow">
-              
-              {/* Header de la Tarjeta */}
-              <div className="bg-slate-50 px-6 py-4 border-b border-slate-100 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-                <div className="flex items-center gap-3">
-                  <span className="bg-white px-3 py-1 rounded-lg border border-slate-200 font-bold text-slate-700 font-mono text-sm shadow-sm">
-                    {viaje.id}
-                  </span>
-                  <span className={`px-3 py-1 rounded-full text-xs font-bold border ${getBadgeColor(viaje.estatus)}`}>
-                    {viaje.estatus}
-                  </span>
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-700">
+        
+        {/* SECCIÓN 1: TOP WIDGETS (KPIs) */}
+        <section>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+            {/* Widget 1 */}
+            <div className="bg-white rounded-2xl p-6 border border-slate-100 shadow-sm hover:shadow-md transition-shadow">
+              <div className="flex justify-between items-start">
+                <div>
+                  <p className="text-sm font-medium text-slate-500 mb-1">Viajes Completados (YTD)</p>
+                  <h3 className="text-3xl font-bold text-slate-900">42 <span className="text-sm font-normal text-slate-400">Contenedores</span></h3>
                 </div>
-                <div className="flex items-center gap-2 text-sm text-slate-600 font-medium">
-                  <Package className="w-4 h-4 text-slate-400" />
-                  {viaje.contenedor || 'Sin asignar'}
+                <div className="p-3 bg-purple-50 rounded-xl text-purple-600">
+                  <PackageCheck className="w-6 h-6" />
                 </div>
               </div>
+              <div className="mt-4 flex items-center text-sm text-emerald-600 font-medium">
+                <TrendingDown className="w-4 h-4 mr-1 rotate-180" /> +15% vs mes anterior
+              </div>
+            </div>
 
-              {/* Cuerpo de la Tarjeta */}
-              <div className="p-6">
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
-                  
-                  {/* Ruta */}
-                  <div className="col-span-1 md:col-span-2 flex flex-col sm:flex-row gap-6 relative">
-                    <div className="hidden sm:block absolute top-1/2 left-[120px] right-[120px] h-[2px] bg-slate-100 -translate-y-1/2 z-0"></div>
-                    
-                    <div className="flex-1 relative z-10 flex flex-col items-start bg-white pr-4">
-                      <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1 flex items-center gap-1"><MapPin className="w-3 h-3"/> Origen</span>
-                      <strong className="text-slate-900">{viaje.origen}</strong>
-                    </div>
-                    
-                    <div className="flex-1 relative z-10 flex flex-col items-start bg-white pl-4">
-                      <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1 flex items-center gap-1"><MapPin className="w-3 h-3 text-[#14B8A6]"/> Destino Final</span>
-                      <strong className="text-slate-900">{viaje.destino}</strong>
-                    </div>
-                  </div>
-
-                  {/* Fecha / ETA */}
-                  <div className="flex flex-col items-start">
-                    <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1 flex items-center gap-1"><Calendar className="w-3 h-3"/> ETA / Llegada</span>
-                    <strong className="text-slate-800">{viaje.fechaEstimada}</strong>
-                  </div>
+            {/* Widget 2 */}
+            <div className="bg-white rounded-2xl p-6 border border-slate-100 shadow-sm hover:shadow-md transition-shadow relative overflow-hidden">
+              <div className="absolute top-0 right-0 w-32 h-32 bg-teal-50 rounded-full blur-3xl -mr-10 -mt-10 pointer-events-none"></div>
+              <div className="flex justify-between items-start relative z-10">
+                <div>
+                  <p className="text-sm font-medium text-slate-500 mb-1">OTIF (On-Time Delivery)</p>
+                  <h3 className="text-3xl font-bold text-teal-500">97.5%</h3>
                 </div>
+                <div className="p-3 bg-teal-50 rounded-xl text-teal-600">
+                  <Clock className="w-6 h-6" />
+                </div>
+              </div>
+              <div className="mt-4 flex items-center text-sm text-slate-500">
+                Nivel de Servicio Nivel A
+              </div>
+            </div>
 
-                {/* --- DIFERENCIADOR: MORF Sentinel (IA Predictiva) --- */}
-                {viaje.estatus === 'En Tránsito' && (() => {
-                  const isMichoacan = viaje.origen.includes('Lázaro');
-                  // Para propósitos de demostración, forzamos la alerta si el viaje es desde Michoacán
-                  const hasBlockageAlert = isMichoacan;
+            {/* Widget 3 */}
+            <div className="bg-white rounded-2xl p-6 border border-slate-100 shadow-sm hover:shadow-md transition-shadow">
+              <div className="flex justify-between items-start">
+                <div>
+                  <p className="text-sm font-medium text-slate-500 mb-1">Ahorro Est. Demoras</p>
+                  <h3 className="text-3xl font-bold text-slate-900">$12,400 <span className="text-sm font-normal text-slate-400">USD</span></h3>
+                </div>
+                <div className="p-3 bg-emerald-50 rounded-xl text-emerald-600">
+                  <TrendingDown className="w-6 h-6" />
+                </div>
+              </div>
+              <div className="mt-4 flex items-center text-sm text-slate-500">
+                Por retiro ágil en puertos
+              </div>
+            </div>
 
-                  return (
-                    <div className="mt-8 pt-6 border-t border-slate-100">
-                      <div className="flex items-center gap-2 mb-4">
-                        <ShieldAlert className="w-4 h-4 text-[#7C3AED]" />
-                        <span className="text-xs font-bold text-slate-800 tracking-wide">MORF SENTINEL (Módulo de Inteligencia en Ruta)</span>
-                        <span className="bg-[#7C3AED]/10 text-[#7C3AED] text-[10px] px-2 py-0.5 rounded-full font-bold ml-auto border border-[#7C3AED]/20">IA ACTIVA</span>
+            {/* Widget 4 */}
+            <div className="bg-white rounded-2xl p-6 border border-slate-100 shadow-sm hover:shadow-md transition-shadow">
+              <div className="flex justify-between items-start">
+                <div>
+                  <p className="text-sm font-medium text-slate-500 mb-1">Tiempo Promedio Ruta</p>
+                  <h3 className="text-3xl font-bold text-slate-900">8.5 <span className="text-sm font-normal text-slate-400">Hrs</span></h3>
+                </div>
+                <div className="p-3 bg-blue-50 rounded-xl text-blue-600">
+                  <Timer className="w-6 h-6" />
+                </div>
+              </div>
+              <div className="mt-4 flex items-center text-sm text-slate-500">
+                Lázaro Cárdenas → Bajío
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* SECCIÓN 2: LIVE TRACKING & CHARTS */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+          
+          {/* Tracking Activo */}
+          <section className="lg:col-span-2 space-y-6">
+            <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+              <Navigation className="w-5 h-5 text-purple-600" /> Operación en Tránsito
+            </h2>
+            
+            <div className="space-y-4">
+              {activeTrips.map((trip) => (
+                <div key={trip.id} className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm hover:shadow-md transition-all group">
+                  <div className="p-6">
+                    <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4 mb-6">
+                      <div>
+                        <div className="flex items-center gap-3 mb-1">
+                          <span className="bg-slate-100 text-slate-700 text-xs font-bold px-3 py-1 rounded-full uppercase tracking-wider">{trip.id}</span>
+                          <span className={`text-xs font-bold px-3 py-1 rounded-full ${trip.tipo === 'Full' ? 'bg-purple-100 text-purple-700' : 'bg-teal-100 text-teal-700'}`}>
+                            {trip.tipo === 'Full' ? '🚛 FULL' : '🚚 SENCILLO'}
+                          </span>
+                        </div>
+                        <h3 className="font-semibold text-slate-900 text-lg">{trip.contenedor}</h3>
                       </div>
-                      
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                        <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 flex flex-col gap-1 transition-all hover:bg-white hover:shadow-sm">
-                          <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Clima en Ruta (Live)</span>
-                          <div className="flex items-center gap-2 mt-1">
-                            <LiveWeather origen={viaje.origen} />
-                          </div>
-                        </div>
-                        
-                        <div className={`p-4 rounded-xl border flex flex-col gap-1 transition-all hover:bg-white hover:shadow-sm ${hasBlockageAlert ? 'bg-red-50 border-red-200' : 'bg-slate-50 border-slate-200'}`}>
-                          <span className={`text-[10px] font-bold uppercase tracking-wider ${hasBlockageAlert ? 'text-red-600' : 'text-slate-400'}`}>Tráfico / SCT</span>
-                          <div className="flex items-center gap-2 mt-1">
-                            <AlertTriangle className={`w-5 h-5 ${hasBlockageAlert ? 'text-red-500 animate-pulse' : 'text-amber-500'}`} />
-                            <span className={`text-sm font-semibold ${hasBlockageAlert ? 'text-red-700' : 'text-slate-700'}`}>
-                              {hasBlockageAlert ? 'ALERTA: Bloqueo Carretero' : 'Sin reportes viales'}
-                            </span>
-                          </div>
-                        </div>
-                        
-                        <div className={`p-4 rounded-xl border flex flex-col gap-1 transition-all hover:bg-white hover:shadow-sm ${hasBlockageAlert ? 'bg-orange-50 border-orange-200' : 'bg-emerald-50 border-emerald-200'}`}>
-                          <span className={`text-[10px] font-bold uppercase tracking-wider ${hasBlockageAlert ? 'text-orange-600' : 'text-emerald-600'}`}>Score de Seguridad</span>
-                          <div className="flex items-center gap-2 mt-1">
-                            <ShieldCheck className={`w-5 h-5 ${hasBlockageAlert ? 'text-orange-600' : 'text-emerald-600'}`} />
-                            <span className={`text-sm font-semibold ${hasBlockageAlert ? 'text-orange-800' : 'text-emerald-800'}`}>
-                              {hasBlockageAlert ? 'Riesgo Moderado' : 'Bajo Riesgo (Ruta Verde)'}
-                            </span>
-                          </div>
+                      <div className="text-left sm:text-right">
+                        <p className="text-sm text-slate-500 mb-1">Llegada Estimada (ETA)</p>
+                        <p className="font-bold text-slate-900">{trip.eta}</p>
+                      </div>
+                    </div>
+
+                    {/* Progress Bar & Route */}
+                    <div className="relative mb-6">
+                      <div className="flex justify-between text-sm font-medium text-slate-600 mb-2">
+                        <span className="flex items-center gap-1"><MapPin className="w-4 h-4 text-slate-400" /> {trip.origen}</span>
+                        <span className="flex items-center gap-1"><MapPin className="w-4 h-4 text-purple-600" /> {trip.destino}</span>
+                      </div>
+                      <div className="h-3 w-full bg-slate-100 rounded-full overflow-hidden">
+                        <div 
+                          className="h-full bg-gradient-to-r from-purple-500 to-teal-400 rounded-full relative"
+                          style={{ width: `${trip.progreso}%` }}
+                        >
+                          <div className="absolute right-0 top-0 bottom-0 w-4 bg-white/30 animate-pulse"></div>
                         </div>
                       </div>
+                      <div className="flex justify-between items-center mt-2">
+                        <p className="text-xs font-semibold text-purple-600">{trip.progreso}% Completado</p>
+                        <p className="text-xs text-slate-500">{trip.estatus}</p>
+                      </div>
+                    </div>
 
-                      {/* WhatsApp Response Agent para Riesgos */}
-                      {hasBlockageAlert && (
-                        <div className="mt-4 bg-gradient-to-r from-red-50 to-white border border-red-200 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-                          <div className="flex items-center gap-3">
-                            <div className="bg-red-100 p-2.5 rounded-full border border-red-200">
-                              <Phone className="w-5 h-5 text-red-600" />
-                            </div>
-                            <div>
-                              <p className="text-sm font-bold text-red-900">Protocolo de Riesgo Activado en Michoacán</p>
-                              <p className="text-xs text-red-700 mt-0.5">Contacta a tu Centro de Monitoreo C4 para coordinar ruta alterna o refugio seguro.</p>
-                            </div>
-                          </div>
-                          <a 
-                            href={`https://wa.me/5211234567890?text=${encodeURIComponent(`🚨 ALERTA MORF: Necesito actualización urgente de mi viaje ${viaje.id} desde ${viaje.origen}. El sistema marca alerta de bloqueo en ruta.`)}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="w-full sm:w-auto bg-[#25D366] hover:bg-[#20bd5a] text-white px-5 py-2.5 rounded-lg text-sm font-bold flex items-center justify-center gap-2 shadow-md transition-all hover:shadow-lg hover:-translate-y-0.5"
-                          >
-                            <MessageCircle className="w-5 h-5" />
-                            Agente WhatsApp
-                          </a>
+                    {/* Alertas & Acciones */}
+                    <div className="flex flex-col sm:flex-row justify-between items-center gap-4 pt-4 border-t border-slate-100">
+                      {trip.alerta ? (
+                        <div className="flex items-center gap-2 text-amber-600 text-sm font-medium bg-amber-50 px-3 py-1.5 rounded-lg w-full sm:w-auto">
+                          <AlertCircle className="w-4 h-4" /> {trip.alerta}
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-2 text-emerald-600 text-sm font-medium bg-emerald-50 px-3 py-1.5 rounded-lg w-full sm:w-auto">
+                          <CheckCircle2 className="w-4 h-4" /> Ruta sin contratiempos
                         </div>
                       )}
-
+                      
+                      <button className="w-full sm:w-auto bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold py-2 px-6 rounded-lg transition-colors flex items-center justify-center gap-2">
+                        Ver GPS (Espejo) <ChevronRight className="w-4 h-4" />
+                      </button>
                     </div>
-                  );
-                })()}
-                {/* --- FIN DIFERENCIADOR --- */}
-
-              </div>
-
-              {/* Acciones del Viaje */}
-              <div className="bg-white border-t border-slate-100 px-6 py-4 flex flex-wrap gap-3">
-                {viaje.cartaPorteUrl && (
-                  <a 
-                    href={viaje.cartaPorteUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="flex items-center gap-2 px-4 py-2 bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 rounded-lg text-sm font-semibold transition-colors"
-                  >
-                    <FileText className="w-4 h-4 text-slate-500" />
-                    Carta Porte
-                  </a>
-                )}
-                
-                <a 
-                  href={viaje.estatus === 'En Tránsito' ? viaje.cuentaEspejoUrl : '#'}
-                  target={viaje.estatus === 'En Tránsito' ? "_blank" : "_self"}
-                  rel="noreferrer"
-                  className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-colors ${
-                    viaje.estatus === 'En Tránsito' 
-                      ? 'bg-[#14B8A6]/10 hover:bg-[#14B8A6]/20 text-[#0F766E] border border-[#14B8A6]/20'
-                      : 'bg-slate-50 text-slate-400 border border-slate-200 cursor-not-allowed pointer-events-none'
-                  }`}
-                >
-                  <Map className="w-4 h-4" />
-                  GPS / Cuenta Espejo <ExternalLink className="w-3 h-3" />
-                </a>
-              </div>
-
+                  </div>
+                </div>
+              ))}
             </div>
-          ))}
+          </section>
+
+          {/* Gráfica de Volumen */}
+          <section className="space-y-6">
+            <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+              <TrendingDown className="w-5 h-5 text-teal-500 rotate-180" /> Crecimiento Operativo
+            </h2>
+            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm h-full">
+              <div className="mb-6">
+                <p className="text-sm text-slate-500">Volumen gestionado (Contenedores/Mes)</p>
+                <h3 className="text-2xl font-bold text-slate-900">192 YTD</h3>
+              </div>
+              <div className="w-full h-[300px]">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={monthlyVolume} margin={{ top: 10, right: 0, left: -20, bottom: 0 }}>
+                    <defs>
+                      <linearGradient id="colorContenedores" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="#7C3AED" stopOpacity={0.3}/>
+                        <stop offset="95%" stopColor="#7C3AED" stopOpacity={0}/>
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
+                    <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#64748b' }} dy={10} />
+                    <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#64748b' }} />
+                    <Tooltip 
+                      contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
+                      cursor={{ stroke: '#cbd5e1', strokeWidth: 1, strokeDasharray: '4 4' }}
+                    />
+                    <Area type="monotone" dataKey="contenedores" stroke="#7C3AED" strokeWidth={3} fillOpacity={1} fill="url(#colorContenedores)" />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          </section>
         </div>
-      )}
+
+        {/* SECCIÓN 3: HISTORIAL Y DOCUMENTACIÓN */}
+        <section className="pt-4">
+          <div className="flex justify-between items-center mb-6">
+            <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+              <FileText className="w-5 h-5 text-slate-600" /> Historial y Documentación
+            </h2>
+            <button className="text-purple-600 text-sm font-semibold hover:text-purple-700">Ver todo</button>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200">
+                    <th className="py-4 px-6 text-xs font-semibold text-slate-500 uppercase tracking-wider">Viaje / Fecha</th>
+                    <th className="py-4 px-6 text-xs font-semibold text-slate-500 uppercase tracking-wider">Ruta</th>
+                    <th className="py-4 px-6 text-xs font-semibold text-slate-500 uppercase tracking-wider">Estatus</th>
+                    <th className="py-4 px-6 text-xs font-semibold text-slate-500 uppercase tracking-wider text-right">Documentos Oficiales</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {historyTrips.map((trip) => (
+                    <tr key={trip.id} className="hover:bg-slate-50/50 transition-colors group">
+                      <td className="py-4 px-6">
+                        <p className="font-semibold text-slate-900">{trip.id}</p>
+                        <p className="text-sm text-slate-500">{trip.fecha}</p>
+                      </td>
+                      <td className="py-4 px-6">
+                        <p className="text-sm text-slate-700 font-medium">{trip.ruta}</p>
+                        <p className="text-xs text-slate-400 mt-0.5">{trip.config}</p>
+                      </td>
+                      <td className="py-4 px-6">
+                        <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium ${
+                          trip.status.includes('tiempo') ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'
+                        }`}>
+                          <div className={`w-1.5 h-1.5 rounded-full ${trip.status.includes('tiempo') ? 'bg-emerald-500' : 'bg-amber-500'}`}></div>
+                          {trip.status}
+                        </span>
+                      </td>
+                      <td className="py-4 px-6">
+                        <div className="flex justify-end gap-2 opacity-80 group-hover:opacity-100 transition-opacity">
+                          <button className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 hover:border-purple-300 hover:bg-purple-50 text-slate-600 hover:text-purple-700 rounded-lg text-xs font-semibold transition-all shadow-sm">
+                            <FileText className="w-3.5 h-3.5" /> Carta Porte
+                          </button>
+                          <button className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 hover:border-teal-300 hover:bg-teal-50 text-slate-600 hover:text-teal-700 rounded-lg text-xs font-semibold transition-all shadow-sm">
+                            <Download className="w-3.5 h-3.5" /> POD
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            
+            <div className="py-4 px-6 border-t border-slate-100 bg-slate-50 flex items-center justify-between text-sm text-slate-500">
+              <span>Mostrando 4 de 42 viajes</span>
+              <div className="flex gap-1">
+                <button className="px-3 py-1 border border-slate-200 bg-white rounded hover:bg-slate-50 disabled:opacity-50" disabled>Anterior</button>
+                <button className="px-3 py-1 border border-slate-200 bg-white rounded hover:bg-slate-50">Siguiente</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+      </main>
     </div>
   );
 }

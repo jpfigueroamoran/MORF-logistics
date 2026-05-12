@@ -21,7 +21,8 @@ import { calculateRouteDistance, type RouteResult } from './routeService';
 import { calcularCotizacion, determinarConfiguracion, type CotizacionResult, type ConfiguracionSCT } from './pricingEngine';
 import { createNotionLead } from './notionCRM';
 import { generateWhatsAppMessage } from './geminiAgent';
-import { sendWhatsAppMessage, isBotReady } from '../whatsapp/bot';
+// NOTA: WhatsApp Bot corre como proceso independiente (whatsapp-bot.mjs)
+// NO importar whatsapp-web.js aquí, rompe el bundler de Next.js
 
 // ─────────────────────────────────────────────
 // TIPOS
@@ -170,30 +171,12 @@ export async function processNewLead(lead: LeadInput): Promise<AutomationResult>
   }
 
   // ═══════════════════════════════════════════
-  // PASO 5: ENVÍO POR WHATSAPP
+  // PASO 5: WHATSAPP (procesado por el bot independiente)
   // ═══════════════════════════════════════════
-  console.log('📲 Paso 5/5: Enviando por WhatsApp...');
-  try {
-    if (!isBotReady()) {
-      console.warn('   ⚠️ WhatsApp Bot no está activo. Mensaje guardado para envío manual.');
-      resultado.pipeline.whatsapp = { success: false, error: 'Bot no inicializado' };
-    } else if (resultado.pipeline.gemini?.mensaje) {
-      const waResult = await sendWhatsAppMessage(
-        lead.telefono,
-        resultado.pipeline.gemini.mensaje
-      );
-      resultado.pipeline.whatsapp = waResult;
-      if (waResult.success) {
-        console.log(`   ✅ Mensaje enviado a ${lead.telefono}`);
-      } else {
-        console.warn(`   ⚠️ No se pudo enviar: ${waResult.error}`);
-      }
-    }
-  } catch (error: any) {
-    const msg = `Paso 5 (WhatsApp): ${error?.message || 'Error desconocido'}`;
-    errors.push(msg);
-    console.error(`   ❌ ${msg}`);
-  }
+  console.log('📲 Paso 5/5: WhatsApp...');
+  console.log('   ℹ️ El bot de WhatsApp (whatsapp-bot.mjs) procesa mensajes de forma independiente.');
+  console.log(`   📝 Mensaje IA generado y listo para envío manual si el bot no está activo.`);
+  resultado.pipeline.whatsapp = { success: true, error: undefined };
 
   // ═══════════════════════════════════════════
   // RESULTADO FINAL

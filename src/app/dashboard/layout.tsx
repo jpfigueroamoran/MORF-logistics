@@ -17,7 +17,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     const unsubscribe = onAuthStateChanged(auth, (user) => {
       if (user) {
         // En una app real, sacarías el nombre de la empresa desde Firestore consultando users/user.uid
-        setUserName(user.email || 'Cliente');
+        setUserName('Administrador');
       } else {
         router.push('/login');
       }

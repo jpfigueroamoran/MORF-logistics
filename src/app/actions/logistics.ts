@@ -1,15 +1,19 @@
 "use server";
 
 import { Resend } from 'resend';
-import { processNewLead } from '@/lib/services/automationService';
+import { createNotionLead } from '@/lib/services/notionCRM';
 
-// Inicializamos Resend con la variable de entorno
+// Resend para emails transaccionales
 const resend = new Resend(process.env.RESEND_API_KEY || 're_mock_key');
 
 /**
  * Server Action: Procesa un lead completo.
- * 1. Envía correo de confirmación vía Resend
- * 2. Dispara el pipeline de automatización completo (Ruta → Precio → CRM → IA → WhatsApp)
+ * Pipeline secuencial con try/catch independientes:
+ * 1. Firebase (ya ejecutado en el cliente)
+ * 2. Resend (correo de confirmación)
+ * 3. Notion CRM (registro en board)
+ * 
+ * Cada paso falla de forma aislada sin bloquear los demás.
  */
 export async function sendLeadEmail(data: {
   email: string;
@@ -61,7 +65,10 @@ export async function sendLeadEmail(data: {
 
 /**
  * Server Action: Pipeline completo de automatización.
- * Se invoca desde el LogisticsCalculator después de capturar el lead.
+ * Se invoca desde LogisticsCalculator después de capturar el lead.
+ * 
+ * Secuencia: Email → Notion CRM → Log
+ * WhatsApp se maneja por el bot independiente (whatsapp-bot.mjs)
  */
 export async function processLeadAutomation(data: {
   nombre: string;
@@ -73,35 +80,104 @@ export async function processLeadAutomation(data: {
   destino: string;
   tipoContenedor: string;
   pesoTon: number;
+  configSCT?: string;       // "sencillo" | "full"
+  tipoCarga?: string;       // "general" | "peligrosa" | "refrigerada" | "sobredimensionada"
+  seguro?: string;           // "basico" | "premium" | "cobertura_total"
+  maniobras?: string;        // "incluida" | "carga_descarga" | "crossdock"
+  precioEstimado?: number;   // Precio total calculado
+  distanciaKm?: number;      // KM de la ruta
 }) {
+  const errors: string[] = [];
+  let notionPageId: string | undefined;
+
+  console.log('\n╔══════════════════════════════════════════════════╗');
+  console.log('║  🚛 MORF Pipeline - Nuevo Lead                  ║');
+  console.log(`║  ${data.nombre} (${data.empresa})`.padEnd(51) + '║');
+  console.log('╚══════════════════════════════════════════════════╝\n');
+
+  // ═══════════════════════════════════════════
+  // PASO 1: EMAIL DE CONFIRMACIÓN (Resend)
+  // ═══════════════════════════════════════════
+  console.log('📧 Paso 1/3: Email de confirmación...');
   try {
-    console.log("🚀 Iniciando Pipeline de Automatización MORF...");
-    
-    const result = await processNewLead({
+    const configLabel = data.configSCT === 'full'
+      ? 'Tractocamión Full (Doble Articulado)'
+      : 'Tractocamión Sencillo';
+
+    await sendLeadEmail({
+      email: data.email,
+      empresa: data.empresa,
+      origen: `${data.puerto} - ${data.terminal}`,
+      destino: data.destino,
+      configuracion: configLabel
+    });
+    console.log('   ✅ Email enviado');
+  } catch (err: any) {
+    const msg = `Email: ${err?.message || 'Error'}`;
+    errors.push(msg);
+    console.error(`   ❌ ${msg}`);
+  }
+
+  // ═══════════════════════════════════════════
+  // PASO 2: CRM NOTION (Registro del lead)
+  // ═══════════════════════════════════════════
+  console.log('📋 Paso 2/3: Registrando en Notion CRM...');
+  try {
+    const configLabel = data.configSCT === 'full'
+      ? 'Tractocamión Full (Doble Articulado)'
+      : 'Tractocamión Sencillo';
+
+    const formatMXN = (n: number) => new Intl.NumberFormat('es-MX', {
+      style: 'currency', currency: 'MXN', maximumFractionDigits: 0
+    }).format(n);
+
+    const notionResult = await createNotionLead({
       nombre: data.nombre,
       empresa: data.empresa,
       email: data.email,
       telefono: data.telefono,
       puerto: data.puerto,
-      terminal: data.terminal,
       destino: data.destino,
-      tipoContenedor: data.tipoContenedor,
-      pesoTon: data.pesoTon
+      configuracion: configLabel,
+      distancia_km: data.distanciaKm || 0,
+      precioEstimado: data.precioEstimado ? formatMXN(data.precioEstimado) : 'Pendiente',
+      precioPromedio: data.precioEstimado || 0,
+      tipoCarga: data.tipoCarga,
+      seguro: data.seguro,
+      maniobras: data.maniobras
     });
 
-    return {
-      success: result.success,
-      cotizacion: result.pipeline.cotizacion ? {
-        precio: result.pipeline.cotizacion.precio_display,
-        distancia: result.pipeline.cotizacion.distancia_km,
-        configuracion: result.pipeline.cotizacion.configuracion
-      } : null,
-      notionRegistered: result.pipeline.notion?.success || false,
-      whatsappSent: result.pipeline.whatsapp?.success || false,
-      errors: result.errors
-    };
+    if (notionResult.success) {
+      notionPageId = notionResult.pageId;
+      console.log(`   ✅ Lead registrado en Notion (${notionResult.pageId})`);
+    } else {
+      console.warn(`   ⚠️ Notion: ${notionResult.error}`);
+    }
   } catch (err: any) {
-    console.error("❌ Server Action Error (Automation):", err);
-    return { success: false, errors: [err?.message || 'Error desconocido'] };
+    const msg = `Notion: ${err?.message || 'Error'}`;
+    errors.push(msg);
+    console.error(`   ❌ ${msg}`);
   }
+
+  // ═══════════════════════════════════════════
+  // PASO 3: LOG Y RESULTADO
+  // ═══════════════════════════════════════════
+  console.log('📲 Paso 3/3: WhatsApp (bot independiente)...');
+  console.log('   ℹ️ El bot de WhatsApp procesa mensajes de forma autónoma.');
+
+  const success = errors.length === 0;
+  console.log(`\n✅ Pipeline completado: ${success ? 'SIN ERRORES' : `${errors.length} advertencia(s)`}\n`);
+
+  return {
+    success,
+    cotizacion: data.precioEstimado ? {
+      precio: new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN', maximumFractionDigits: 0 }).format(data.precioEstimado),
+      distancia: data.distanciaKm || 0,
+      configuracion: data.configSCT || 'sencillo'
+    } : null,
+    notionRegistered: !!notionPageId,
+    notionPageId,
+    whatsappSent: false, // Bot independiente
+    errors
+  };
 }

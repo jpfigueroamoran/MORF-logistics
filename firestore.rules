@@ -1,0 +1,37 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Regla de Oro: Firebase Admin SDK y Server Actions saltan estas reglas.
+    // Solo afectan al cliente web.
+
+    // 1. Colección de Leads
+    // Solo el backend (Server Actions) puede escribir o leer leads
+    match /leads_transporte/{leadId} {
+      allow read, write: if false; 
+    }
+
+    // 2. Colección de Viajes
+    // El cliente web solo puede ver SUS propios viajes.
+    match /viajes/{viajeId} {
+      allow read: if request.auth != null && resource.data.clienteId == request.auth.uid;
+      // Monitorista o Admin también pueden leer/escribir si implementas validación de roles aquí, 
+      // pero como leen desde Server Actions, podemos bloquear la escritura cliente.
+      allow write: if false;
+    }
+
+    // 3. Colección de Usuarios (Roles)
+    match /usuarios/{userId} {
+      // El cliente solo lee su propio perfil.
+      allow read: if request.auth != null && request.auth.uid == userId;
+      // La creación y asignación de rol se hace desde el backend (provisionNewClient)
+      allow write: if false; 
+    }
+    
+    // Otras colecciones...
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
