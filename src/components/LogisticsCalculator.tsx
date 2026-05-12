@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { Truck, ArrowRight, Loader2, CheckCircle2, MapPin, Package, Weight, Anchor, Building2, User, Mail, Phone, Building } from 'lucide-react';
 import { db } from '@/lib/firebase';
 import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
+import { sendLeadEmail } from '@/app/actions/logistics';
 
 type Phase = 'input' | 'analyzing' | 'results' | 'success';
 type Port = 'Lázaro Cárdenas' | 'Manzanillo' | '';
@@ -64,6 +65,17 @@ export default function LogisticsCalculator() {
         email: email,
         telefono: phone,
         createdAt: serverTimestamp()
+      });
+
+      // Send Automated Email via Resend Server Action
+      const configuracionSCT = weightNum > 22 ? 'Tractocamión Full (Doble Articulado)' : 'Tractocamión Sencillo';
+      
+      await sendLeadEmail({
+        email: email,
+        empresa: company,
+        origen: `${port} - ${terminal}`,
+        destino: destination,
+        configuracion: configuracionSCT
       });
 
       setPhase('success');

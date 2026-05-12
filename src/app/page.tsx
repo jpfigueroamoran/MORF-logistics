@@ -40,8 +40,11 @@ export default function Home() {
               La única operadora terrestre en México que te entrega una <strong>Torre de Control predictiva</strong>. Visualiza el estatus de tus unidades, descarga documentos y anticipa riesgos en ruta al instante.
             </p>
             <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
-              <Link href="/login" className="bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-semibold text-lg py-4 px-10 rounded-full transition-all shadow-lg hover:shadow-xl hover:-translate-y-1 w-full sm:w-auto">
-                Ingresar a mi Torre de Control
+              <Link href="/cotizador" className="bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-semibold text-lg py-4 px-10 rounded-full transition-all shadow-lg hover:shadow-xl hover:-translate-y-1 w-full sm:w-auto">
+                Cotizar Flete Terrestre
+              </Link>
+              <Link href="/login" className="bg-white border-2 border-slate-200 text-slate-700 hover:border-slate-300 font-semibold text-lg py-3.5 px-10 rounded-full transition-all shadow-sm hover:shadow-md hover:-translate-y-1 w-full sm:w-auto">
+                Torre de Control
               </Link>
             </div>
           </div>

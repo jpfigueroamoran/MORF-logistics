@@ -1,63 +1,48 @@
 "use server";
 
-// Simulamos una base de datos o conexión con API de terceros (SCT, Google Maps, etc.)
+import { Resend } from 'resend';
 
-export async function calculateRouteViability(data: {
-  origin: string;
-  containerType: string;
-  weight: number;
-  destination: string;
-}) {
-  // Simulamos un delay de red/cálculo
-  await new Promise((resolve) => setTimeout(resolve, 1500));
+// Inicializamos Resend con la variable de entorno
+const resend = new Resend(process.env.RESEND_API_KEY || 're_mock_key');
 
-  // Lógica de negocio en el backend
-  let equipment = "Tractocamión Sencillo (Caja Seca)";
-  let hasWeightRestriction = false;
-
-  if (data.weight > 22) {
-    equipment = "Tractocamión Full (Doble Articulado)";
-    hasWeightRestriction = true;
-  }
-
-  // Estimación de tiempo basada en origen y destino (lógica básica de ejemplo)
-  let time = "8 - 12 hrs";
-  const destLower = data.destination.toLowerCase();
-  
-  if (destLower.includes('monterrey') || destLower.includes('nuevo leon')) {
-    time = data.origin === 'Manzanillo' ? "18 - 24 hrs" : "16 - 20 hrs";
-  } else if (destLower.includes('cdmx') || destLower.includes('mexico')) {
-    time = data.origin === 'Manzanillo' ? "12 - 16 hrs" : "10 - 14 hrs";
-  } else if (data.origin === 'Manzanillo') {
-    time = "10 - 14 hrs";
-  }
-
-  return {
-    success: true,
-    data: {
-      equipment,
-      hasWeightRestriction,
-      estimatedTime: `Tiempo en ruta estimado: ${time}`,
-      quoteId: `QT-${Math.random().toString(36).substring(2, 8).toUpperCase()}`
-    }
-  };
-}
-
-export async function submitLeadCapture(data: {
+export async function sendLeadEmail(data: {
   email: string;
-  quoteId?: string;
-  logisticsDetails: any;
+  empresa: string;
+  origen: string;
+  destino: string;
+  configuracion: string;
 }) {
-  // Simulamos el guardado en un CRM (HubSpot, Salesforce) o Base de Datos
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-  
-  console.log("✅ [NUEVO LEAD CAPTURADO] Guardado en BD:");
-  console.log("- Email:", data.email);
-  console.log("- ID Cotización:", data.quoteId);
-  console.log("- Detalles:", data.logisticsDetails);
+  try {
+    console.log("Enviando correo B2B vía Resend a:", data.email);
+    
+    const { data: resendData, error } = await resend.emails.send({
+      // Usamos el dominio de pruebas de Resend por defecto hasta que configuren su DNS
+      from: 'Operaciones MORF <onboarding@resend.dev>',
+      to: data.email,
+      subject: `Recepción de Solicitud Terrestre: ${data.origen} - ${data.destino}`,
+      html: `
+        <div style="font-family: Arial, sans-serif; max-w: 600px; margin: 0 auto; color: #333;">
+          <h1 style="color: #7C3AED;">Hola ${data.empresa},</h1>
+          <p>Hemos recibido tu solicitud logística exitosamente.</p>
+          <div style="background-color: #f8fafc; padding: 20px; border-radius: 8px; margin: 20px 0;">
+            <p><strong>Ruta:</strong> ${data.origen} &rarr; ${data.destino}</p>
+            <p><strong>Configuración SCT Recomendada:</strong> ${data.configuracion}</p>
+          </div>
+          <p>Un estratega operativo de MORF te contactará en menos de 10 minutos con disponibilidad de equipo y tarifa.</p>
+          <br/>
+          <p style="font-size: 12px; color: #64748b;">Este es un mensaje automático de la Torre de Control de MORF Logistics.</p>
+        </div>
+      `
+    });
 
-  return {
-    success: true,
-    message: "Cotización enviada y lead guardado correctamente."
-  };
+    if (error) {
+      console.error("Resend Error:", error);
+      return { success: false, error };
+    }
+    
+    return { success: true, data: resendData };
+  } catch (err) {
+    console.error("Server Action Error:", err);
+    return { success: false };
+  }
 }
