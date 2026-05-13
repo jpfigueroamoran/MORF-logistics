@@ -12,13 +12,13 @@ dotenv.config({ path: '.env.local' });
 // ═══════════════════════════════════════════
 if (!admin.apps.length) {
   try {
-    // Si tienes un service_account.json, puedes usar:
-    // const serviceAccount = require('../../../service_account.json');
-    // admin.initializeApp({ credential: admin.credential.cert(serviceAccount) });
-    
-    // Si estás en un entorno con Application Default Credentials (ej. Vercel, GCP, o local con gcloud auth):
+    const key = process.env.FIREBASE_ADMIN_KEY;
+    const credential = key
+      ? admin.credential.cert(JSON.parse(key))
+      : admin.credential.applicationDefault();
     admin.initializeApp({
-      projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID
+      credential,
+      projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID,
     });
     console.log('🔥 Firebase Admin inicializado.');
   } catch (error) {

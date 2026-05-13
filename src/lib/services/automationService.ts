@@ -123,7 +123,8 @@ export async function processNewLead(lead: LeadInput): Promise<AutomationResult>
       empresa: lead.empresa,
       telefono: lead.telefono,
       email: lead.email,
-      ruta: `${lead.puerto} → ${lead.destino}`,
+      puerto: lead.puerto,
+      destino: lead.destino,
       configuracion: cotizacion?.configuracion === 'full'
         ? 'Tractocamión Full (Doble Articulado)'
         : 'Tractocamión Sencillo',

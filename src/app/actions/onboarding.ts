@@ -1,21 +1,9 @@
 "use server";
 
-import * as admin from 'firebase-admin';
+import { admin, db } from '@/lib/firebaseAdmin';
 import { Resend } from 'resend';
 import crypto from 'crypto';
 
-// Inicialización de Firebase Admin
-if (!admin.apps.length) {
-  try {
-    admin.initializeApp({
-      projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID
-    });
-  } catch (error) {
-    console.error('❌ Error al inicializar Firebase Admin en Onboarding:', error);
-  }
-}
-
-const db = admin.firestore();
 const auth = admin.auth();
 const resend = new Resend(process.env.RESEND_API_KEY || 're_mock_key');
 

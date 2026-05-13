@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { auth } from '@/lib/firebase';
 import { signInWithEmailAndPassword } from 'firebase/auth';
+import { createSession } from '@/app/actions/session';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -20,8 +21,15 @@ export default function LoginPage() {
     setError('');
     
     try {
-      await signInWithEmailAndPassword(auth, email, password);
-      router.push('/dashboard');
+      const credential = await signInWithEmailAndPassword(auth, email, password);
+      const idToken = await credential.user.getIdToken();
+      const sessionResult = await createSession(credential.user.uid, idToken);
+      if (sessionResult.success) {
+        router.push(sessionResult.redirectTo ?? '/dashboard');
+      } else {
+        setError(`Error: ${sessionResult.error ?? 'sin detalle'}`);
+        setIsLoading(false);
+      }
     } catch (err: any) {
       console.error("Login error:", err);
       setError('Credenciales inválidas o cuenta no registrada.');

@@ -8,9 +8,11 @@ import { processLeadAutomation } from '@/app/actions/logistics';
 
 type Phase = 'input' | 'analyzing' | 'results' | 'success';
 type Port = 'Lázaro Cárdenas' | 'Manzanillo' | '';
+type Step = 1 | 2 | 3;
 
 export default function LogisticsCalculator() {
   const [phase, setPhase] = useState<Phase>('input');
+  const [step, setStep] = useState<Step>(1);
   const [cotizacionInfo, setCotizacionInfo] = useState<string | null>(null);
   
   // Phase 1: Operational Config
@@ -40,12 +42,20 @@ export default function LogisticsCalculator() {
     'Manzanillo': ['Contecon', 'SSA Mexico', 'Hutchison Ports TIMSA', 'OCUPA']
   };
 
+  const canAdvanceStep1 = !!port && !!terminal && !!container;
+  const canAdvanceStep2 = !!weight && !!destination && !!configSCT;
+
+  const handleNextStep = () => {
+    if (step === 1 && canAdvanceStep1) setStep(2);
+    else if (step === 2 && canAdvanceStep2) setStep(3);
+  };
+
   const handleEvaluate = (e: React.FormEvent) => {
     e.preventDefault();
     if (!port || !terminal || !container || !weight || !destination) return;
-    
+
     setPhase('analyzing');
-    
+
     setTimeout(() => {
       setPhase('results');
     }, 1500);
@@ -152,6 +162,7 @@ export default function LogisticsCalculator() {
 
   const resetAll = () => {
     setPhase('input');
+    setStep(1);
     setPort('');
     setContainer('');
     setWeight('');
@@ -171,207 +182,267 @@ export default function LogisticsCalculator() {
       <div className="max-w-5xl mx-auto">
         <div className="bg-white rounded-2xl shadow-sm border border-slate-100 overflow-hidden transition-all duration-300">
           
-          {/* Phase 1: Operational Config */}
+          {/* Phase 1: Operational Config — Multi-step mobile-first */}
           {phase === 'input' && (
-            <div className="p-8 md:p-12">
-              <div className="mb-10 text-center md:text-left">
-                <h2 className="font-montserrat font-bold text-2xl md:text-3xl text-slate-900 mb-2">Configuración Operativa</h2>
-                <p className="text-slate-600">Proporciona los detalles de tu carga para evaluar restricciones y disponibilidad.</p>
+            <div className="pb-28 md:pb-0">
+              {/* Progress Steps */}
+              <div className="px-6 pt-6 md:px-12 md:pt-10">
+                <div className="flex items-center gap-2 mb-6">
+                  {([1, 2, 3] as Step[]).map((s) => (
+                    <React.Fragment key={s}>
+                      <button
+                        type="button"
+                        onClick={() => { if (s < step) setStep(s); }}
+                        className={`flex items-center justify-center w-8 h-8 rounded-full text-sm font-bold shrink-0 transition-all ${
+                          s === step
+                            ? 'bg-[#7C3AED] text-white shadow-md shadow-purple-200'
+                            : s < step
+                            ? 'bg-[#14B8A6] text-white cursor-pointer'
+                            : 'bg-slate-100 text-slate-400 cursor-default'
+                        }`}
+                      >{s}</button>
+                      {s < 3 && (
+                        <div className={`h-0.5 flex-1 rounded-full transition-all ${s < step ? 'bg-[#14B8A6]' : 'bg-slate-200'}`} />
+                      )}
+                    </React.Fragment>
+                  ))}
+                </div>
+                <div className="mb-8">
+                  <h2 className="font-montserrat font-bold text-2xl text-slate-900 mb-1">
+                    {step === 1 && 'Puerto y Contenedor'}
+                    {step === 2 && 'Peso, Destino y Equipo'}
+                    {step === 3 && 'Servicios Adicionales'}
+                  </h2>
+                  <p className="text-slate-500 text-sm">
+                    Paso {step} de 3 — {step === 1 ? '¿Desde dónde y qué?' : step === 2 ? '¿Cuánto pesa y a dónde va?' : 'Personaliza tu cotización.'}
+                  </p>
+                </div>
               </div>
 
-              <form onSubmit={handleEvaluate} className="space-y-8">
-                {/* Puerto & Terminal */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-8 p-6 bg-slate-50 rounded-2xl border border-slate-100">
-                  <div>
-                    <label className="flex items-center gap-2 text-sm font-semibold text-slate-900 mb-4">
-                      <Anchor className="w-5 h-5 text-[#7C3AED]" /> Puerto de Origen
-                    </label>
-                    <div className="grid grid-cols-2 gap-3">
-                      {['Lázaro Cárdenas', 'Manzanillo'].map((p) => (
-                        <button
-                          key={p}
-                          type="button"
-                          onClick={() => setPort(p as Port)}
-                          className={`py-3 px-4 rounded-xl border text-sm transition-all font-medium ${
-                            port === p 
-                              ? 'border-[#7C3AED] bg-[#7C3AED]/5 text-[#7C3AED]' 
-                              : 'border-slate-200 hover:border-[#7C3AED]/30 text-slate-600 bg-white'
-                          }`}
-                        >
-                          {p}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+              <form onSubmit={handleEvaluate}>
+                <div className="px-6 md:px-12 space-y-6">
 
-                  <div>
-                    <label className="flex items-center gap-2 text-sm font-semibold text-slate-900 mb-4">
-                      <Building2 className="w-5 h-5 text-[#7C3AED]" /> Terminal
-                    </label>
-                    <select
-                      value={terminal}
-                      onChange={(e) => setTerminal(e.target.value)}
-                      disabled={!port}
-                      className="w-full px-4 py-3.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-[#7C3AED] focus:border-[#7C3AED] outline-none transition-colors disabled:bg-slate-100 disabled:cursor-not-allowed bg-white"
-                    >
-                      <option value="" disabled>Selecciona una terminal</option>
-                      {port ? terminalsByPort[port as 'Lázaro Cárdenas' | 'Manzanillo'].map((t) => (
-                        <option key={t} value={t}>{t}</option>
-                      )) : null}
-                    </select>
-                  </div>
+                  {/* PASO 1: Puerto + Terminal + Contenedor */}
+                  {step === 1 && (
+                    <>
+                      <div>
+                        <label className="flex items-center gap-2 text-sm font-semibold text-slate-900 mb-4">
+                          <Anchor className="w-5 h-5 text-[#7C3AED]" /> Puerto de Origen
+                        </label>
+                        <div className="grid grid-cols-2 gap-3">
+                          {(['Lázaro Cárdenas', 'Manzanillo'] as Port[]).map((p) => (
+                            <button
+                              key={p}
+                              type="button"
+                              onClick={() => setPort(p)}
+                              className={`py-4 px-4 rounded-xl border-2 text-sm transition-all font-semibold ${
+                                port === p
+                                  ? 'border-[#7C3AED] bg-[#7C3AED]/5 text-[#7C3AED]'
+                                  : 'border-slate-200 hover:border-[#7C3AED]/30 text-slate-600 bg-white'
+                              }`}
+                            >
+                              {p}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="flex items-center gap-2 text-sm font-semibold text-slate-900 mb-3">
+                          <Building2 className="w-5 h-5 text-[#7C3AED]" /> Terminal
+                        </label>
+                        <select
+                          value={terminal}
+                          onChange={(e) => setTerminal(e.target.value)}
+                          disabled={!port}
+                          className="w-full px-4 py-3.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-[#7C3AED] outline-none disabled:bg-slate-100 disabled:cursor-not-allowed bg-white text-sm"
+                        >
+                          <option value="" disabled>Selecciona una terminal</option>
+                          {port ? terminalsByPort[port as 'Lázaro Cárdenas' | 'Manzanillo'].map((t) => (
+                            <option key={t} value={t}>{t}</option>
+                          )) : null}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="flex items-center gap-2 text-sm font-semibold text-slate-900 mb-3">
+                          <Package className="w-5 h-5 text-[#7C3AED]" /> Tipo de Contenedor
+                        </label>
+                        <div className="grid grid-cols-3 gap-3">
+                          {['20 DC', '40 DC', '40 HQ'].map((type) => (
+                            <button
+                              key={type}
+                              type="button"
+                              onClick={() => setContainer(type)}
+                              className={`py-4 rounded-xl border-2 text-sm transition-all font-bold ${
+                                container === type
+                                  ? 'border-[#7C3AED] bg-[#7C3AED] text-white'
+                                  : 'border-slate-200 hover:bg-slate-50 text-slate-600 bg-white'
+                              }`}
+                            >
+                              {type}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </>
+                  )}
+
+                  {/* PASO 2: Peso + Destino + Configuración SCT */}
+                  {step === 2 && (
+                    <>
+                      <div>
+                        <label className="flex items-center gap-2 text-sm font-semibold text-slate-900 mb-3">
+                          <Weight className="w-5 h-5 text-[#7C3AED]" /> Peso Neto (Ton)
+                        </label>
+                        <input
+                          type="number"
+                          min="1"
+                          step="0.1"
+                          value={weight}
+                          onChange={(e) => setWeight(e.target.value)}
+                          className="w-full px-4 py-4 rounded-xl border border-slate-200 focus:ring-2 focus:ring-[#7C3AED] outline-none text-lg"
+                          placeholder="Ej. 24.5"
+                          autoFocus
+                        />
+                      </div>
+
+                      <div>
+                        <label className="flex items-center gap-2 text-sm font-semibold text-slate-900 mb-3">
+                          <MapPin className="w-5 h-5 text-[#7C3AED]" /> Ciudad o CP Destino
+                        </label>
+                        <input
+                          type="text"
+                          value={destination}
+                          onChange={(e) => setDestination(e.target.value)}
+                          className="w-full px-4 py-4 rounded-xl border border-slate-200 focus:ring-2 focus:ring-[#7C3AED] outline-none text-lg"
+                          placeholder="Ej. Querétaro"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="flex items-center gap-2 text-sm font-semibold text-slate-900 mb-3">
+                          <Truck className="w-5 h-5 text-[#7C3AED]" /> Configuración de Equipo
+                        </label>
+                        <div className="grid grid-cols-2 gap-4">
+                          <button
+                            type="button"
+                            onClick={() => setConfigSCT('sencillo')}
+                            className={`py-5 px-4 rounded-xl border-2 text-left transition-all ${
+                              configSCT === 'sencillo' ? 'border-[#14B8A6] bg-[#14B8A6]/5' : 'border-slate-200 hover:border-[#14B8A6]/30 bg-white'
+                            }`}
+                          >
+                            <span className="text-2xl block mb-1">🚚</span>
+                            <span className={`font-bold text-base block ${configSCT === 'sencillo' ? 'text-[#14B8A6]' : 'text-slate-800'}`}>SENCILLO</span>
+                            <span className="text-xs text-slate-500">Hasta 22 Ton</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfigSCT('full')}
+                            className={`py-5 px-4 rounded-xl border-2 text-left transition-all ${
+                              configSCT === 'full' ? 'border-[#7C3AED] bg-[#7C3AED]/5' : 'border-slate-200 hover:border-[#7C3AED]/30 bg-white'
+                            }`}
+                          >
+                            <span className="text-2xl block mb-1">🚛</span>
+                            <span className={`font-bold text-base block ${configSCT === 'full' ? 'text-[#7C3AED]' : 'text-slate-800'}`}>FULL</span>
+                            <span className="text-xs text-slate-500">Más de 22 Ton</span>
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  )}
+
+                  {/* PASO 3: Variables adicionales */}
+                  {step === 3 && (
+                    <>
+                      <div>
+                        <label className="flex items-center gap-2 text-sm font-semibold text-slate-900 mb-3">
+                          <AlertTriangle className="w-4 h-4 text-[#7C3AED]" /> Tipo de Carga
+                        </label>
+                        <select
+                          value={tipoCarga}
+                          onChange={(e) => setTipoCarga(e.target.value)}
+                          className="w-full px-4 py-3.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-[#7C3AED] outline-none bg-white text-sm"
+                        >
+                          <option value="general">General (Sin recargo)</option>
+                          <option value="peligrosa">Peligrosa / HAZMAT (+25%)</option>
+                          <option value="refrigerada">Refrigerada (+18%)</option>
+                          <option value="sobredimensionada">Sobredimensionada (+30%)</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="flex items-center gap-2 text-sm font-semibold text-slate-900 mb-3">
+                          <Shield className="w-4 h-4 text-[#7C3AED]" /> Seguro de Carga
+                        </label>
+                        <select
+                          value={seguro}
+                          onChange={(e) => setSeguro(e.target.value)}
+                          className="w-full px-4 py-3.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-[#7C3AED] outline-none bg-white text-sm"
+                        >
+                          <option value="basico">Básico (Incluido)</option>
+                          <option value="premium">Premium (+$3,500)</option>
+                          <option value="cobertura_total">Cobertura Total (+$6,800)</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="flex items-center gap-2 text-sm font-semibold text-slate-900 mb-3">
+                          <Wrench className="w-4 h-4 text-[#7C3AED]" /> Maniobras
+                        </label>
+                        <select
+                          value={maniobras}
+                          onChange={(e) => setManiobras(e.target.value)}
+                          className="w-full px-4 py-3.5 rounded-xl border border-slate-200 focus:ring-2 focus:ring-[#7C3AED] outline-none bg-white text-sm"
+                        >
+                          <option value="incluida">Maniobra terminal (Incluida)</option>
+                          <option value="carga_descarga">Carga + Descarga (+$4,500)</option>
+                          <option value="crossdock">Cross-dock (+$7,500)</option>
+                        </select>
+                      </div>
+                    </>
+                  )}
                 </div>
 
-                {/* Contenedor, Peso, Destino */}
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                  <div>
-                    <label className="flex items-center gap-2 text-sm font-semibold text-slate-900 mb-4">
-                      <Package className="w-5 h-5 text-[#7C3AED]" /> Contenedor
-                    </label>
-                    <div className="grid grid-cols-3 gap-2">
-                      {['20 DC', '40 DC', '40 HQ'].map((type) => (
-                        <button
-                          key={type}
-                          type="button"
-                          onClick={() => setContainer(type)}
-                          className={`py-3 px-1 text-xs sm:text-sm rounded-lg border transition-all font-medium ${
-                            container === type
-                              ? 'border-[#7C3AED] bg-[#7C3AED] text-white'
-                              : 'border-slate-200 hover:bg-slate-50 text-slate-600'
-                          }`}
-                        >
-                          {type}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="flex items-center gap-2 text-sm font-semibold text-slate-900 mb-4">
-                      <Weight className="w-5 h-5 text-[#7C3AED]" /> Peso Neto (Ton)
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      step="0.1"
-                      required
-                      value={weight}
-                      onChange={(e) => setWeight(e.target.value)}
-                      className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-[#7C3AED] outline-none transition-colors"
-                      placeholder="Ej. 24.5"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="flex items-center gap-2 text-sm font-semibold text-slate-900 mb-4">
-                      <MapPin className="w-5 h-5 text-[#7C3AED]" /> Destino (CP o Ciudad)
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={destination}
-                      onChange={(e) => setDestination(e.target.value)}
-                      className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-[#7C3AED] outline-none transition-colors"
-                      placeholder="Ej. Querétaro"
-                    />
-                  </div>
-                </div>
-
-                {/* Configuración SCT: Sencillo o Full */}
-                <div className="p-6 bg-slate-50 rounded-2xl border border-slate-100">
-                  <label className="flex items-center gap-2 text-sm font-semibold text-slate-900 mb-4">
-                    <Truck className="w-5 h-5 text-[#7C3AED]" /> Configuración de Equipo
-                  </label>
-                  <div className="grid grid-cols-2 gap-4">
+                {/* CTA — Sticky en móvil, normal en desktop */}
+                <div className="fixed bottom-0 left-0 right-0 z-20 p-4 bg-white border-t border-slate-200 shadow-lg md:relative md:bottom-auto md:left-auto md:right-auto md:bg-transparent md:border-0 md:shadow-none md:p-0 md:px-12 md:pt-8 md:pb-10 md:flex md:justify-between md:items-center">
+                  {step > 1 && (
                     <button
                       type="button"
-                      onClick={() => setConfigSCT('sencillo')}
-                      className={`relative py-5 px-4 rounded-xl border-2 text-left transition-all ${
-                        configSCT === 'sencillo'
-                          ? 'border-[#14B8A6] bg-[#14B8A6]/5'
-                          : 'border-slate-200 hover:border-[#14B8A6]/30 bg-white'
-                      }`}
+                      onClick={() => setStep((s) => (s - 1) as Step)}
+                      className="hidden md:flex items-center gap-1 text-slate-500 hover:text-slate-700 font-semibold text-sm transition-colors"
                     >
-                      <span className="text-2xl block mb-2">🚚</span>
-                      <span className={`font-bold text-lg block ${configSCT === 'sencillo' ? 'text-[#14B8A6]' : 'text-slate-800'}`}>SENCILLO</span>
-                      <span className="text-xs text-slate-500 block mt-1">Hasta 22 Ton · Caja seca / Plataforma</span>
+                      ← Paso anterior
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfigSCT('full')}
-                      className={`relative py-5 px-4 rounded-xl border-2 text-left transition-all ${
-                        configSCT === 'full'
-                          ? 'border-[#7C3AED] bg-[#7C3AED]/5'
-                          : 'border-slate-200 hover:border-[#7C3AED]/30 bg-white'
-                      }`}
-                    >
-                      <span className="text-2xl block mb-2">🚛</span>
-                      <span className={`font-bold text-lg block ${configSCT === 'full' ? 'text-[#7C3AED]' : 'text-slate-800'}`}>FULL</span>
-                      <span className="text-xs text-slate-500 block mt-1">Más de 22 Ton · Doble Articulado</span>
-                    </button>
+                  )}
+                  <div className={`flex gap-3 ${step > 1 ? '' : 'md:ml-auto'}`}>
+                    {step > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => setStep((s) => (s - 1) as Step)}
+                        className="md:hidden flex-1 py-4 rounded-2xl border border-slate-200 text-slate-700 font-bold text-base transition-all"
+                      >
+                        ← Atrás
+                      </button>
+                    )}
+                    {step < 3 ? (
+                      <button
+                        type="button"
+                        onClick={handleNextStep}
+                        disabled={step === 1 ? !canAdvanceStep1 : !canAdvanceStep2}
+                        className="flex-1 md:flex-none bg-[#7C3AED] hover:bg-[#6D28D9] disabled:bg-[#7C3AED]/40 text-white font-bold py-4 px-8 rounded-2xl transition-all text-base flex items-center justify-center gap-2"
+                      >
+                        Siguiente <ArrowRight className="w-5 h-5" />
+                      </button>
+                    ) : (
+                      <button
+                        type="submit"
+                        className="flex-1 md:flex-none bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-bold py-4 px-8 rounded-2xl transition-all text-base flex items-center justify-center gap-2"
+                      >
+                        Evaluar Viabilidad SCT <ArrowRight className="w-5 h-5" />
+                      </button>
+                    )}
                   </div>
-                </div>
-
-                {/* Variables adicionales */}
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                  {/* Tipo de Carga */}
-                  <div>
-                    <label className="flex items-center gap-2 text-sm font-semibold text-slate-900 mb-3">
-                      <AlertTriangle className="w-4 h-4 text-[#7C3AED]" /> Tipo de Carga
-                    </label>
-                    <select
-                      value={tipoCarga}
-                      onChange={(e) => setTipoCarga(e.target.value)}
-                      className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-[#7C3AED] focus:border-[#7C3AED] outline-none bg-white text-sm"
-                    >
-                      <option value="general">General (Sin recargo)</option>
-                      <option value="peligrosa">Peligrosa / HAZMAT (+25%)</option>
-                      <option value="refrigerada">Refrigerada (+18%)</option>
-                      <option value="sobredimensionada">Sobredimensionada (+30%)</option>
-                    </select>
-                  </div>
-
-                  {/* Seguro */}
-                  <div>
-                    <label className="flex items-center gap-2 text-sm font-semibold text-slate-900 mb-3">
-                      <Shield className="w-4 h-4 text-[#7C3AED]" /> Seguro de Carga
-                    </label>
-                    <select
-                      value={seguro}
-                      onChange={(e) => setSeguro(e.target.value)}
-                      className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-[#7C3AED] focus:border-[#7C3AED] outline-none bg-white text-sm"
-                    >
-                      <option value="basico">Básico (Incluido)</option>
-                      <option value="premium">Premium (+$3,500)</option>
-                      <option value="cobertura_total">Cobertura Total (+$6,800)</option>
-                    </select>
-                  </div>
-
-                  {/* Maniobras */}
-                  <div>
-                    <label className="flex items-center gap-2 text-sm font-semibold text-slate-900 mb-3">
-                      <Wrench className="w-4 h-4 text-[#7C3AED]" /> Maniobras
-                    </label>
-                    <select
-                      value={maniobras}
-                      onChange={(e) => setManiobras(e.target.value)}
-                      className="w-full px-4 py-3 rounded-xl border border-slate-200 focus:ring-2 focus:ring-[#7C3AED] focus:border-[#7C3AED] outline-none bg-white text-sm"
-                    >
-                      <option value="incluida">Maniobra terminal (Incluida)</option>
-                      <option value="carga_descarga">Carga + Descarga (+$4,500)</option>
-                      <option value="crossdock">Cross-dock (+$7,500)</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="pt-6 border-t border-slate-100 flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={!port || !terminal || !container || !weight || !destination || !configSCT}
-                    className="w-full md:w-auto bg-[#7C3AED] hover:bg-[#6D28D9] disabled:bg-[#7C3AED]/50 text-white font-semibold text-lg py-4 px-10 rounded-full transition-all flex items-center justify-center gap-2"
-                  >
-                    Evaluar Viabilidad SCT <ArrowRight className="w-5 h-5" />
-                  </button>
                 </div>
               </form>
             </div>
@@ -520,10 +591,10 @@ export default function LogisticsCalculator() {
                     </div>
                   </div>
 
-                  <div className="pt-4 flex justify-end">
+                  <div className="fixed bottom-0 left-0 right-0 z-20 p-4 bg-white border-t border-slate-200 shadow-lg md:relative md:bottom-auto md:left-auto md:right-auto md:bg-transparent md:border-0 md:shadow-none md:p-0 md:pt-4 md:flex md:justify-end">
                     <button
                       type="submit"
-                      className="w-full md:w-auto bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-semibold text-lg py-4 px-12 rounded-full transition-all"
+                      className="w-full md:w-auto bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-bold text-lg py-4 px-12 rounded-2xl transition-all"
                     >
                       Solicitar Asignación
                     </button>

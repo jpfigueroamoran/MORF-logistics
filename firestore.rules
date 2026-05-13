@@ -1,37 +1,94 @@
 rules_version = '2';
 
+// ══════════════════════════════════════════════════════════════════
+// MORF Logistics — Reglas de Seguridad Firestore
+//
+// INSTRUCCIONES:
+//   1. Firebase Console → Firestore Database → Reglas (Rules)
+//   2. Reemplazar el contenido con este archivo completo
+//   3. Hacer clic en "Publicar"
+//
+// NOTA: Las Server Actions usan firebase-admin (SDK Admin) que
+// SIEMPRE omite estas reglas. Estas reglas protegen acceso directo
+// desde el SDK cliente, la consola y futuras apps móviles.
+// ══════════════════════════════════════════════════════════════════
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    
-    // Regla de Oro: Firebase Admin SDK y Server Actions saltan estas reglas.
-    // Solo afectan al cliente web.
 
-    // 1. Colección de Leads
-    // Solo el backend (Server Actions) puede escribir o leer leads
-    match /leads_transporte/{leadId} {
-      allow read, write: if false; 
+    // ─── Funciones auxiliares ─────────────────────────────────────
+
+    function isSignedIn() {
+      return request.auth != null;
     }
 
-    // 2. Colección de Viajes
-    // El cliente web solo puede ver SUS propios viajes.
+    function getUserRole() {
+      return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.role;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && getUserRole() == 'admin';
+    }
+
+    function isMonitor() {
+      return isSignedIn() && getUserRole() == 'monitor';
+    }
+
+    function isAdminOrMonitor() {
+      return isAdmin() || isMonitor();
+    }
+
+    function isCliente() {
+      return isSignedIn() && getUserRole() == 'cliente';
+    }
+
+    function monitorWritableFields() {
+      return [
+        'estatus', 'eta', 'cuentaEspejoUrl', 'cartaPorteUrl',
+        'fechaSalidaReal', 'updatedAt', 'alerta', 'progreso',
+        'expedienteEnviado', 'estatusExpediente', 'expedienteEnviadoAt'
+      ];
+    }
+
+    function clienteWritableFields() {
+      return ['datosCartaPorte', 'estatus', 'updatedAt'];
+    }
+
+    // ─── Colección: usuarios ──────────────────────────────────────
+    match /usuarios/{uid} {
+      allow read, write: if isAdmin();
+      allow read: if isSignedIn() && request.auth.uid == uid;
+      allow read: if isMonitor();
+    }
+
+    // ─── Colección: viajes ────────────────────────────────────────
     match /viajes/{viajeId} {
-      allow read: if request.auth != null && resource.data.clienteId == request.auth.uid;
-      // Monitorista o Admin también pueden leer/escribir si implementas validación de roles aquí, 
-      // pero como leen desde Server Actions, podemos bloquear la escritura cliente.
-      allow write: if false;
+      allow read, write: if isAdmin();
+
+      allow read: if isMonitor();
+      allow update: if isMonitor()
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(monitorWritableFields());
+
+      allow read: if isCliente()
+        && resource.data.clienteId == request.auth.uid;
+      allow update: if isCliente()
+        && resource.data.clienteId == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(clienteWritableFields());
+
+      allow create, delete: if isAdmin();
     }
 
-    // 3. Colección de Usuarios (Roles)
-    match /usuarios/{userId} {
-      // El cliente solo lee su propio perfil.
-      allow read: if request.auth != null && request.auth.uid == userId;
-      // La creación y asignación de rol se hace desde el backend (provisionNewClient)
-      allow write: if false; 
+    // ─── Colección: leads_transporte ──────────────────────────────
+    match /leads_transporte/{leadId} {
+      allow read, write: if isAdminOrMonitor();
+      allow create: if true;
     }
-    
-    // Otras colecciones...
+
+    // ─── Todo lo demás: solo admin ────────────────────────────────
     match /{document=**} {
-      allow read, write: if false;
+      allow read, write: if isAdmin();
     }
   }
 }
