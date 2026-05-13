@@ -11,19 +11,28 @@ dotenv.config({ path: '.env.local' });
 
 // ─── FIREBASE ─────────────────────────────────────────────────────────────────
 if (!admin.apps.length) {
+  // Strip UTF-8 BOM (﻿) que PowerShell inyecta al escribir .env.local
+  const raw = process.env.FIREBASE_ADMIN_KEY ?? '';
+  const keyStr = raw.replace(/^﻿/, '').trim();
+
+  console.log(`[Firebase] key presente: ${!!keyStr} | longitud: ${keyStr.length}`);
+
+  let credential: admin.credential.Credential;
   try {
-    const key = process.env.FIREBASE_ADMIN_KEY;
-    const credential = key
-      ? admin.credential.cert(JSON.parse(key))
-      : admin.credential.applicationDefault();
-    admin.initializeApp({
-      credential,
-      projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID,
-    });
-    console.log('🔥 Firebase Admin inicializado.');
-  } catch (error) {
-    console.error('❌ Error Firebase:', error);
+    const parsed = JSON.parse(keyStr);
+    console.log(`[Firebase] JSON OK | project_id: ${parsed.project_id}`);
+    credential = admin.credential.cert(parsed);
+  } catch (e: any) {
+    console.error(`[Firebase] Error parseando FIREBASE_ADMIN_KEY: ${e.message}`);
+    console.error('[Firebase] Fallback a ADC — Firestore fallará si no hay cuenta de servicio local.');
+    credential = admin.credential.applicationDefault();
   }
+
+  admin.initializeApp({
+    credential,
+    projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID,
+  });
+  console.log('🔥 Firebase Admin inicializado.');
 }
 const db = admin.firestore();
 
