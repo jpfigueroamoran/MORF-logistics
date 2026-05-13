@@ -3,13 +3,13 @@ import qrcode from 'qrcode-terminal';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import * as admin from 'firebase-admin';
 import { updateNotionLeadStatus } from '../services/notionCRM';
+import { calculateRouteDistance } from '../services/routeService';
+import { calcularCotizacion, determinarConfiguracion, type ConfiguracionSCT } from '../services/pricingEngine';
 import dotenv from 'dotenv';
 
 dotenv.config({ path: '.env.local' });
 
-// ═══════════════════════════════════════════
-// INICIALIZACIÓN DE FIREBASE ADMIN
-// ═══════════════════════════════════════════
+// ─── FIREBASE ─────────────────────────────────────────────────────────────────
 if (!admin.apps.length) {
   try {
     const key = process.env.FIREBASE_ADMIN_KEY;
@@ -22,178 +22,516 @@ if (!admin.apps.length) {
     });
     console.log('🔥 Firebase Admin inicializado.');
   } catch (error) {
-    console.error('❌ Error al inicializar Firebase Admin:', error);
+    console.error('❌ Error Firebase:', error);
+  }
+}
+const db = admin.firestore();
+
+// ─── GEMINI ───────────────────────────────────────────────────────────────────
+const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || '');
+
+// Classifier: JSON estructurado — gemini-flash es suficiente y rápido
+const classifier = genAI.getGenerativeModel({
+  model: 'gemini-1.5-flash',
+  generationConfig: { responseMimeType: 'application/json' },
+});
+
+// Responder: genera lenguaje natural con contexto inyectado
+const responder = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// PARÁMETROS DE NEGOCIO
+// Ajusta estos valores según tus márgenes reales
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// El bot puede ofrecer hasta este % de descuento sobre el precio máximo antes de escalar.
+// El precio de piso es total_min del pricingEngine (ya refleja tarifa mínima por km).
+const DESCUENTO_MAX_AUTONOMO = 0.05; // 5%
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// TIPOS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+interface IntentResult {
+  intent: 'cotizacion' | 'negociacion' | 'seguimiento' | 'actualizacion' | 'soporte' | 'saludo' | 'otro';
+  entities: {
+    origen?: string;
+    destino?: string;
+    config?: 'Full' | 'Sencillo';
+    pesoTon?: number;
+    precioSolicitado?: number;
+    viajeId?: string;
+    nuevoEstatus?: string;
+    eta?: string;
+    alerta?: string;
+    progreso?: number;
+  };
+  sentiment: 'neutral' | 'urgente' | 'molesto' | 'satisfecho';
+  needsHandoff: boolean;
+}
+
+interface PricingDecision {
+  enTabla: boolean;
+  precioAprobado: number | null;
+  tarifaMaxima: number;
+  tarifaMinima: number;
+  pisoAutonomo: number;
+  decision: 'cotizar' | 'negociar_aprobado' | 'escalar' | 'ruta_no_disponible';
+  resumen: string;
+}
+
+interface BusinessContext {
+  pricing?: PricingDecision;
+  trips?: any[];
+  updateResult?: boolean;
+  leadUpserted?: boolean;
+  shouldHandoff: boolean;
+  handoffReason?: string;
+  contextBlocks: string[];
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// STAGE 1 — CLASIFICADOR DE INTENTO (JSON, TypeScript decide)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+const CLASSIFIER_PROMPT = `Eres un clasificador JSON para una empresa de logística de carga terrestre.
+Analiza el mensaje y responde SOLO con JSON válido con esta estructura exacta:
+
+{
+  "intent": "cotizacion" | "negociacion" | "seguimiento" | "actualizacion" | "soporte" | "saludo" | "otro",
+  "entities": {
+    "origen": string | null,
+    "destino": string | null,
+    "config": "Full" | "Sencillo" | null,
+    "pesoTon": number | null,
+    "precioSolicitado": number | null,
+    "viajeId": string | null,
+    "nuevoEstatus": string | null,
+    "eta": string | null,
+    "alerta": string | null,
+    "progreso": number | null
+  },
+  "sentiment": "neutral" | "urgente" | "molesto" | "satisfecho",
+  "needsHandoff": boolean
+}
+
+Reglas:
+- cotizacion: pide precio o tarifa
+- negociacion: propone un precio o pide descuento
+- seguimiento: pregunta por estatus, ubicación o ETA de su carga
+- actualizacion: quiere modificar datos de un viaje (estatus, eta, alerta)
+- soporte: tiene problema o queja
+- saludo: saludo inicial o presentación
+- needsHandoff: true si pide crédito a plazo, condiciones especiales, o hablar con persona humana`;
+
+async function classifyIntent(message: string, recentHistory: string): Promise<IntentResult> {
+  const prompt = `${CLASSIFIER_PROMPT}\n\nHistorial reciente:\n${recentHistory}\n\nMensaje: "${message}"`;
+  try {
+    const result = await classifier.generateContent(prompt);
+    return JSON.parse(result.response.text()) as IntentResult;
+  } catch {
+    return { intent: 'otro', entities: {}, sentiment: 'neutral', needsHandoff: false };
   }
 }
 
-const db = admin.firestore();
+// ═══════════════════════════════════════════════════════════════════════════════
+// MOTOR DE PRECIOS — TypeScript decide, LLM solo informa
+// ═══════════════════════════════════════════════════════════════════════════════
 
-// ═══════════════════════════════════════════
-// INICIALIZACIÓN DE GEMINI
-// ═══════════════════════════════════════════
-const GEMINI_KEY = process.env.GEMINI_API_KEY || '';
-const genAI = new GoogleGenerativeAI(GEMINI_KEY);
-const geminiModel = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
-
-// ═══════════════════════════════════════════
-// SYSTEM PROMPT
-// ═══════════════════════════════════════════
-const SYSTEM_PROMPT = `Eres el Estratega Digital de MORF Logistics. Eres experto en fletes terrestres, cajas secas, fulles y puertos mexicanos (Manzanillo/Lázaro Cárdenas).
-
-Tu personalidad: Profesional, directo y con alto conocimiento técnico del sector logístico B2B.
-
-Instrucción de Handoff: Si el cliente pide negociar fuertemente la tarifa, solicita crédito, o pide explícitamente hablar con un humano, responde: 'Entiendo. Un estratega operativo revisará tu caso de inmediato' e INCLUYE exactamente al final de tu respuesta la palabra clave secreta: [TRIGGER_HANDOFF].
-
-Reglas adicionales:
-- Mantén tus respuestas concisas (máximo 2-3 párrafos cortos).
-- Nunca ofrezcas precios menores a nuestro costo operativo.
-- Responde siempre en español.`;
-
-// ═══════════════════════════════════════════
-// INICIALIZACIÓN DE WHATSAPP
-// ═══════════════════════════════════════════
-const client = new Client({
-  authStrategy: new LocalAuth({ dataPath: '.wwebjs_auth' }),
-  puppeteer: {
-    args: ['--no-sandbox', '--disable-setuid-sandbox']
-  }
-});
-
-client.on('qr', (qr) => {
-  console.log('📲 Escanea este QR con tu WhatsApp para vincular el bot:');
-  qrcode.generate(qr, { small: true });
-});
-
-client.on('ready', () => {
-  console.log('✅ Agente de WhatsApp conectado y listo para operar.');
-});
-
-// ═══════════════════════════════════════════
-// LISTENER PRINCIPAL DE MENSAJES
-// ═══════════════════════════════════════════
-client.on('message', async (msg) => {
-  const senderId = msg.from;
-  const phoneNumber = senderId.replace('@c.us', '');
-  const incomingText = msg.body;
-
-  // 1. Filtro Inicial: Ignorar grupos y estados
-  if (senderId.includes('@g.us') || senderId === 'status@broadcast') {
-    return;
+async function evaluarPrecio(
+  origen: string | undefined,
+  destino: string | undefined,
+  config: 'Full' | 'Sencillo' | undefined,
+  pesoTon: number | undefined,
+  precioSolicitado: number | undefined
+): Promise<PricingDecision> {
+  if (!origen || !destino) {
+    return { enTabla: false, precioAprobado: null, tarifaMaxima: 0, tarifaMinima: 0, pisoAutonomo: 0, decision: 'ruta_no_disponible', resumen: 'No se proporcionó origen o destino.' };
   }
 
   try {
-    // 2. Verificación de Handoff (Buscar lead en leads_transporte)
-    const leadsRef = db.collection('leads_transporte');
-    const q = leadsRef.where('telefono', '==', phoneNumber).limit(1);
-    const leadsSnapshot = await q.get();
+    const route = await calculateRouteDistance(origen, destino);
 
-    let leadDoc = null;
-    let leadId = null;
-    let botActive = true;
+    const cfg: ConfiguracionSCT =
+      config === 'Full' ? 'full'
+      : config === 'Sencillo' ? 'sencillo'
+      : pesoTon ? determinarConfiguracion(pesoTon)
+      : 'sencillo';
 
-    if (!leadsSnapshot.empty) {
-      leadDoc = leadsSnapshot.docs[0];
-      leadId = leadDoc.id;
-      const leadData = leadDoc.data();
-      
-      // Si botActive explícitamente es false, ignoramos el mensaje
-      if (leadData.botActive === false) {
-        console.log(`🔇 Mensaje ignorado para ${phoneNumber}. El bot está silenciado (Handoff activo).`);
-        return;
-      }
+    const cot = calcularCotizacion(route.distancia_km, cfg);
+
+    const tarifaMaxima = cot.total_max;
+    const tarifaMinima = cot.total_min;
+    // El bot puede ir hasta 5% abajo del máximo, pero nunca por debajo del piso (total_min)
+    const pisoAutonomo = Math.max(tarifaMinima, tarifaMaxima * (1 - DESCUENTO_MAX_AUTONOMO));
+
+    if (!precioSolicitado) {
+      return {
+        enTabla: true,
+        precioAprobado: cot.precio_promedio,
+        tarifaMaxima,
+        tarifaMinima,
+        pisoAutonomo,
+        decision: 'cotizar',
+        resumen:
+          `Ruta: ${origen} → ${destino} | ${route.distancia_km} km | Config: ${cfg.toUpperCase()}\n` +
+          `Precio aprobado: $${cot.precio_promedio.toLocaleString('es-MX')} MXN\n` +
+          `Rango: $${tarifaMinima.toLocaleString('es-MX')} – $${tarifaMaxima.toLocaleString('es-MX')} MXN\n` +
+          `Casetas estimadas: $${cot.casetas_estimado.toLocaleString('es-MX')} | Maniobra: $${cot.maniobra_aduana.toLocaleString('es-MX')}\n` +
+          `Fuente distancia: ${route.source}`,
+      };
     }
 
-    // 3. Recuperación de Memoria
-    const chatRef = db.collection('whatsapp_chats').doc(phoneNumber);
-    const chatDoc = await chatRef.get();
-    let history: { role: string; parts: { text: string }[] }[] = [];
-
-    if (chatDoc.exists) {
-      const chatData = chatDoc.data();
-      if (chatData?.botActive === false) {
-        console.log(`🔇 Mensaje ignorado para ${phoneNumber}. El bot está silenciado en historial.`);
-        return;
-      }
-      
-      const rawMessages = chatData?.messages || [];
-      // Tomar últimos 4 mensajes para contexto
-      const lastMessages = rawMessages.slice(-4);
-      
-      history = lastMessages.map((m: any) => ({
-        role: m.role === 'bot' ? 'model' : 'user',
-        parts: [{ text: m.content }]
-      }));
+    if (precioSolicitado >= pisoAutonomo) {
+      return {
+        enTabla: true,
+        precioAprobado: precioSolicitado,
+        tarifaMaxima,
+        tarifaMinima,
+        pisoAutonomo,
+        decision: 'negociar_aprobado',
+        resumen:
+          `Precio solicitado: $${precioSolicitado.toLocaleString('es-MX')} MXN — APROBADO (dentro del rango autónomo)\n` +
+          `Descuento concedido: $${(tarifaMaxima - precioSolicitado).toLocaleString('es-MX')} MXN`,
+      };
     }
 
-    console.log(`📩 Recibido de ${phoneNumber}: ${incomingText}`);
+    return {
+      enTabla: true,
+      precioAprobado: null,
+      tarifaMaxima,
+      tarifaMinima,
+      pisoAutonomo,
+      decision: 'escalar',
+      resumen:
+        `Precio solicitado: $${precioSolicitado.toLocaleString('es-MX')} MXN — POR DEBAJO DEL PISO AUTÓNOMO ($${pisoAutonomo.toLocaleString('es-MX')} MXN)\n` +
+        `ACCIÓN: Escalar a humano. NO aprobar este precio.`,
+    };
+  } catch (err) {
+    console.error('❌ Error motor de precios:', err);
+    return { enTabla: false, precioAprobado: null, tarifaMaxima: 0, tarifaMinima: 0, pisoAutonomo: 0, decision: 'ruta_no_disponible', resumen: 'Error calculando ruta.' };
+  }
+}
 
-    // Iniciar chat con Gemini
-    const chat = geminiModel.startChat({
-      history: [
-        { role: 'user', parts: [{ text: SYSTEM_PROMPT }] },
-        { role: 'model', parts: [{ text: 'Entendido. Estoy listo para operar como Estratega Digital de MORF Logistics.' }] },
-        ...history
-      ]
+// ═══════════════════════════════════════════════════════════════════════════════
+// FIRESTORE TOOLS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+async function findClientTrips(phoneNumber: string): Promise<any[]> {
+  const leadsSnap = await db.collection('leads_transporte')
+    .where('telefono', '==', phoneNumber).limit(1).get();
+
+  if (leadsSnap.empty) return [];
+
+  const clienteId = leadsSnap.docs[0].data().clienteId as string | undefined;
+  if (!clienteId) return [];
+
+  const snap = await db.collection('viajes')
+    .where('clienteId', '==', clienteId).get();
+
+  return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+}
+
+async function updateTripFromBot(
+  viajeId: string,
+  updates: { estatus?: string; eta?: string; alerta?: string | null; progreso?: number }
+): Promise<boolean> {
+  try {
+    await db.collection('viajes').doc(viajeId).update({
+      ...updates,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedByBot: true,
     });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
-    // 4. Procesamiento de la Respuesta
-    const result = await chat.sendMessage(incomingText);
-    let botResponse = result.response.text();
+async function upsertLead(
+  phoneNumber: string,
+  data: { origen?: string; destino?: string; config?: string; tarifaCotizada?: number }
+): Promise<void> {
+  try {
+    const ref = db.collection('leads_transporte');
+    const snap = await ref.where('telefono', '==', phoneNumber).limit(1).get();
+    const payload = {
+      telefono: phoneNumber,
+      ...data,
+      botActive: true,
+      estatus: 'Prospecto Calificado',
+      ultimaInteraccion: admin.firestore.FieldValue.serverTimestamp(),
+    };
+    if (snap.empty) {
+      await ref.add({ ...payload, creadoAt: admin.firestore.FieldValue.serverTimestamp() });
+    } else {
+      await snap.docs[0].ref.update(payload);
+    }
+  } catch (err) {
+    console.error('❌ Error upsertLead:', err);
+  }
+}
 
-    // Evaluar si contiene la palabra clave de Handoff
-    if (botResponse.includes('[TRIGGER_HANDOFF]')) {
-      console.log(`🚨 Handoff detectado para ${phoneNumber}. Silenciando bot...`);
-      
-      // Limpiar la palabra clave antes de enviar
-      botResponse = botResponse.replace(/\[TRIGGER_HANDOFF\]/g, '').trim();
+// ═══════════════════════════════════════════════════════════════════════════════
+// STAGE 2 — MOTOR DE NEGOCIO (TypeScript, decisiones deterministas)
+// ═══════════════════════════════════════════════════════════════════════════════
 
-      // Enviar el mensaje final al cliente
-      if (botResponse) {
-        await msg.reply(botResponse);
+async function runBusinessEngine(intent: IntentResult, phoneNumber: string): Promise<BusinessContext> {
+  const ctx: BusinessContext = {
+    shouldHandoff: intent.needsHandoff,
+    handoffReason: intent.needsHandoff ? 'Cliente solicitó condiciones especiales o atención humana' : undefined,
+    contextBlocks: [],
+  };
+
+  if (ctx.shouldHandoff) return ctx;
+
+  const { entities } = intent;
+
+  // ── COTIZACIÓN / NEGOCIACIÓN ──────────────────────────────────────────────
+  if (intent.intent === 'cotizacion' || intent.intent === 'negociacion') {
+    const pricing = await evaluarPrecio(
+      entities.origen, entities.destino, entities.config, entities.pesoTon, entities.precioSolicitado
+    );
+    ctx.pricing = pricing;
+
+    if (pricing.decision === 'ruta_no_disponible') {
+      ctx.contextBlocks.push(
+        `[MOTOR DE PRECIOS] Ruta no disponible o datos insuficientes.\n` +
+        `INSTRUCCIÓN: Solicita al cliente origen, destino y configuración (Full/Sencillo). No inventes precios.`
+      );
+    } else if (pricing.decision === 'escalar') {
+      ctx.contextBlocks.push(
+        `[MOTOR DE PRECIOS — ESCALAR]\n${pricing.resumen}\n` +
+        `INSTRUCCIÓN: El precio solicitado está fuera del rango autónomo. Indica que un estratega revisará el caso.`
+      );
+      ctx.shouldHandoff = true;
+      ctx.handoffReason = 'Precio solicitado por debajo del piso autónomo';
+    } else {
+      ctx.contextBlocks.push(
+        `[MOTOR DE PRECIOS — APROBADO]\n${pricing.resumen}\n` +
+        `INSTRUCCIÓN: Presenta este precio al cliente de forma natural. No menciones rangos internos ni costos.` +
+        (pricing.decision === 'negociar_aprobado' ? `\nEl descuento está aprobado. Confirma el precio solicitado por el cliente.` : '')
+      );
+
+      if (entities.origen && entities.destino) {
+        await upsertLead(phoneNumber, {
+          origen: entities.origen,
+          destino: entities.destino,
+          config: entities.config ?? 'Sencillo',
+          tarifaCotizada: pricing.precioAprobado ?? undefined,
+        });
+        ctx.leadUpserted = true;
       }
+    }
+  }
 
-      // Actualizar Firestore para apagar el bot
-      if (leadId) {
-        await leadsRef.doc(leadId).update({ botActive: false });
-        
-        // Buscar el Notion Page ID si existe para actualizar el status
-        const leadData = leadDoc?.data();
-        if (leadData?.notionPageId) {
-          await updateNotionLeadStatus(leadData.notionPageId, 'Atención Humana Requerida');
-        } else {
-          console.warn('⚠️ No se encontró notionPageId en el lead. Se debe actualizar el Notion Page ID al crear el lead.');
+  // ── SEGUIMIENTO / CONSULTA DE CARGA ──────────────────────────────────────
+  if (intent.intent === 'seguimiento' || intent.intent === 'actualizacion') {
+    const trips = await findClientTrips(phoneNumber);
+    ctx.trips = trips;
+
+    if (trips.length === 0) {
+      ctx.contextBlocks.push(
+        `[FIRESTORE] No se encontraron viajes activos para este número.\n` +
+        `INSTRUCCIÓN: Pide el ID del viaje (TRP-XXXX) o confirma que el número esté registrado en la plataforma.`
+      );
+    } else {
+      const summaries = trips.map(t =>
+        `• ${t.id} | ${t.origen} → ${t.destino} | Estatus: ${t.estatus} | Progreso: ${t.progreso ?? 0}% | ETA: ${t.eta ?? 'Por confirmar'}${t.alerta ? ` | ⚠️ ${t.alerta}` : ''}`
+      ).join('\n');
+      ctx.contextBlocks.push(`[FIRESTORE — VIAJES ACTIVOS]\n${summaries}\nINSTRUCCIÓN: Informa el estatus de forma clara y directa.`);
+    }
+
+    // Actualización desde WhatsApp (operador/cliente con acceso)
+    if (intent.intent === 'actualizacion' && entities.viajeId) {
+      const updates: Record<string, any> = {};
+      if (entities.nuevoEstatus) updates.estatus = entities.nuevoEstatus;
+      if (entities.eta) updates.eta = entities.eta;
+      if (entities.alerta !== undefined) updates.alerta = entities.alerta ?? null;
+      if (entities.progreso !== undefined) updates.progreso = entities.progreso;
+
+      if (Object.keys(updates).length > 0) {
+        const ok = await updateTripFromBot(entities.viajeId, updates);
+        ctx.updateResult = ok;
+        ctx.contextBlocks.push(
+          ok
+            ? `[FIRESTORE — ACTUALIZACIÓN OK] Viaje ${entities.viajeId} actualizado: ${JSON.stringify(updates)}.\nINSTRUCCIÓN: Confirma al cliente que el viaje fue actualizado.`
+            : `[FIRESTORE — ERROR] No se pudo actualizar el viaje ${entities.viajeId}.\nINSTRUCCIÓN: Indica que habrá un estratega en contacto.`
+        );
+        if (!ok) {
+          ctx.shouldHandoff = true;
+          ctx.handoffReason = 'Error actualizando viaje desde WhatsApp';
         }
       }
+    }
+  }
 
-      // Apagar bot en la colección de chats también por seguridad
-      await chatRef.set({
-        botActive: false,
-        updatedAt: admin.firestore.FieldValue.serverTimestamp()
-      }, { merge: true });
+  // ── SOPORTE CON QUEJA GRAVE ───────────────────────────────────────────────
+  if (intent.intent === 'soporte' && intent.sentiment === 'molesto') {
+    ctx.shouldHandoff = true;
+    ctx.handoffReason = 'Cliente molesto — requiere atención humana inmediata';
+  }
 
-    } else {
-      // Flujo normal: enviar respuesta y guardar historial
-      await msg.reply(botResponse);
-      
-      // Actualizar historial
-      const newMessages = [
-        { role: 'user', content: incomingText, timestamp: new Date() },
-        { role: 'bot', content: botResponse, timestamp: new Date() }
-      ];
+  return ctx;
+}
 
-      await chatRef.set({
-        phoneNumber,
-        messages: admin.firestore.FieldValue.arrayUnion(...newMessages),
-        botActive: true,
-        updatedAt: admin.firestore.FieldValue.serverTimestamp()
-      }, { merge: true });
+// ═══════════════════════════════════════════════════════════════════════════════
+// STAGE 3 — GENERADOR DE RESPUESTA (LLM con contexto de negocio inyectado)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+const BASE_SYSTEM = `Eres el Agente Comercial Digital de MORF Logistics. Especialista en fletes terrestres desde puertos mexicanos (Manzanillo, Lázaro Cárdenas).
+
+Personalidad: Profesional, directo, con dominio técnico B2B. Sin rodeos. Sin tecnicismos innecesarios.
+
+Reglas inamovibles:
+1. Respuestas de máximo 3 párrafos cortos. Ideal: 1-2.
+2. Siempre en español.
+3. Nunca inventes precios, márgenes ni datos internos.
+4. Solo usa los precios que el MOTOR DE PRECIOS te proporciona en el contexto.
+5. Nunca cites el contexto técnico textualmente — úsalo como base, exprésalo naturalmente.
+6. Si el motor indica escalar: "Para esta condición, un estratega de MORF te contactará de inmediato."`;
+
+async function generateResponse(
+  message: string,
+  biz: BusinessContext,
+  history: { role: string; parts: { text: string }[] }[]
+): Promise<string> {
+  const contextSection = biz.contextBlocks.length > 0
+    ? `\n\n--- CONTEXTO OPERATIVO (confidencial, no citar textualmente) ---\n${biz.contextBlocks.join('\n\n')}\n---`
+    : '';
+
+  const chat = responder.startChat({
+    history: [
+      { role: 'user', parts: [{ text: BASE_SYSTEM + contextSection }] },
+      { role: 'model', parts: [{ text: 'Listo. Opero con el contexto recibido.' }] },
+      ...history,
+    ],
+  });
+
+  const result = await chat.sendMessage(message);
+  return result.response.text();
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// HANDOFF
+// ═══════════════════════════════════════════════════════════════════════════════
+
+async function triggerHandoff(
+  phoneNumber: string,
+  reason: string,
+  leadId: string | null,
+  leadData: any
+): Promise<void> {
+  console.log(`🚨 Handoff [${phoneNumber}]: ${reason}`);
+
+  await db.collection('whatsapp_chats').doc(phoneNumber).set(
+    { botActive: false, handoffReason: reason, updatedAt: admin.firestore.FieldValue.serverTimestamp() },
+    { merge: true }
+  );
+
+  if (leadId) {
+    await db.collection('leads_transporte').doc(leadId).update({ botActive: false });
+    const notionPageId = leadData?.notionPageId;
+    if (notionPageId) {
+      await updateNotionLeadStatus(notionPageId, 'Atención Humana Requerida').catch(() => {});
+    }
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// WHATSAPP CLIENT
+// ═══════════════════════════════════════════════════════════════════════════════
+
+const client = new Client({
+  authStrategy: new LocalAuth({ dataPath: '.wwebjs_auth' }),
+  puppeteer: { args: ['--no-sandbox', '--disable-setuid-sandbox'] },
+});
+
+client.on('qr', (qr) => {
+  console.log('📲 Escanea el QR con tu WhatsApp:');
+  qrcode.generate(qr, { small: true });
+});
+
+client.on('ready', () => console.log('✅ Agente MORF conectado.'));
+
+client.on('message', async (msg) => {
+  const senderId = msg.from;
+  if (senderId.includes('@g.us') || senderId === 'status@broadcast') return;
+
+  const phoneNumber = senderId.replace('@c.us', '');
+  const incomingText = msg.body;
+
+  try {
+    // 1. Verificar si el bot está silenciado (handoff activo)
+    const leadsSnap = await db.collection('leads_transporte')
+      .where('telefono', '==', phoneNumber).limit(1).get();
+
+    const leadDoc = leadsSnap.empty ? null : leadsSnap.docs[0];
+    const leadId = leadDoc?.id ?? null;
+    const leadData = leadDoc?.data();
+
+    if (leadData?.botActive === false) {
+      console.log(`🔇 Bot silenciado (lead) para ${phoneNumber}.`);
+      return;
     }
 
+    const chatRef = db.collection('whatsapp_chats').doc(phoneNumber);
+    const chatDoc = await chatRef.get();
+
+    if (chatDoc.exists && chatDoc.data()?.botActive === false) {
+      console.log(`🔇 Bot silenciado (chat) para ${phoneNumber}.`);
+      return;
+    }
+
+    // 2. Recuperar historial — últimos 10 turnos
+    const rawMessages: any[] = chatDoc.exists ? (chatDoc.data()?.messages ?? []) : [];
+    const last10 = rawMessages.slice(-10);
+
+    const history = last10.map((m: any) => ({
+      role: m.role === 'bot' ? 'model' : 'user',
+      parts: [{ text: m.content }],
+    }));
+
+    const recentText = last10
+      .map((m: any) => `${m.role === 'bot' ? 'Agente' : 'Cliente'}: ${m.content}`)
+      .join('\n');
+
+    console.log(`📩 ${phoneNumber}: ${incomingText}`);
+
+    // 3. Stage 1 — Clasificar intento
+    const intent = await classifyIntent(incomingText, recentText);
+    console.log(`🧠 Intent: ${intent.intent} | Sentiment: ${intent.sentiment} | Handoff: ${intent.needsHandoff}`);
+
+    // 4. Stage 2 — Motor de negocio
+    const biz = await runBusinessEngine(intent, phoneNumber);
+
+    // 5. Handoff determinista
+    if (biz.shouldHandoff) {
+      const handoffMsg = 'Entendido. Para esta situación un estratega operativo de MORF revisará tu caso y se pondrá en contacto a la brevedad.';
+      await msg.reply(handoffMsg);
+      await triggerHandoff(phoneNumber, biz.handoffReason ?? '', leadId, leadData);
+      return;
+    }
+
+    // 6. Stage 3 — Generar respuesta
+    const botResponse = await generateResponse(incomingText, biz, history);
+    await msg.reply(botResponse);
+
+    // 7. Persistir historial
+    await chatRef.set({
+      phoneNumber,
+      botActive: true,
+      messages: admin.firestore.FieldValue.arrayUnion(
+        { role: 'user', content: incomingText, timestamp: new Date() },
+        { role: 'bot', content: botResponse, timestamp: new Date() }
+      ),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    }, { merge: true });
+
   } catch (error) {
-    console.error('❌ Error procesando el mensaje:', error);
-    await msg.reply('Lo lamento, en este momento estoy experimentando intermitencias. Un estratega se comunicará contigo a la brevedad.');
+    console.error('❌ Error procesando mensaje:', error);
+    await msg.reply('Experimento una intermitencia técnica. Un estratega de MORF te contactará a la brevedad.');
   }
 });
 
-// Arrancar el cliente
 client.initialize();
