@@ -20,7 +20,10 @@ export interface CartaPorteData {
     valorDeclarado: number;
   };
   fechaVencimientoDiasLibres: string;
+  facturaUrl?: string;
   facturaFileName?: string;
+  maniobrasUrl?: string;
+  maniobrasFileName?: string;
 }
 
 export async function submitCartaPorteData(
@@ -28,7 +31,6 @@ export async function submitCartaPorteData(
   data: CartaPorteData
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    // Verificar autenticación
     const cookieStore = await cookies();
     const uid = cookieStore.get('user_uid')?.value;
 
@@ -43,7 +45,6 @@ export async function submitCartaPorteData(
       return { success: false, error: 'Viaje no encontrado' };
     }
 
-    // Verificar que el viaje pertenece al cliente autenticado
     const clienteId = viajeDoc.data()?.clienteId;
     if (clienteId !== uid) {
       return { success: false, error: 'No tienes permisos sobre este viaje' };
@@ -52,7 +53,7 @@ export async function submitCartaPorteData(
     await viajeRef.update({
       datosCartaPorte: data,
       estatus: 'Documentación Recibida',
-      updatedAt: admin.firestore.FieldValue.serverTimestamp()
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
     });
 
     console.log(`✅ Instrucciones de Carta Porte guardadas para viaje: ${viajeId}`);

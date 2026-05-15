@@ -1,19 +1,93 @@
 "use client";
 
-import React, { useState, useRef } from 'react';
-import { submitCartaPorteData, CartaPorteData } from '@/app/actions/cartaPorte';
-import { Loader2, FileCheck, Building, MapPin, Package, Calendar, Paperclip, X } from 'lucide-react';
+import { useState, useRef } from 'react';
+import { ref as storageRef, uploadBytes, getDownloadURL } from 'firebase/storage';
+import { storage } from '@/lib/firebase';
+import { submitCartaPorteData, type CartaPorteData } from '@/app/actions/cartaPorte';
+import {
+  Loader2, FileCheck, Building, MapPin, Package, Calendar,
+  Paperclip, X, Upload, Truck, AlertCircle,
+} from 'lucide-react';
 
 interface CartaPorteFormProps {
   viajeId: string;
   onSuccess: () => void;
 }
 
+async function uploadFile(file: File, viajeId: string, type: 'factura' | 'maniobras'): Promise<string> {
+  const ext = file.name.split('.').pop() ?? 'bin';
+  const path = `viajes/${viajeId}/${type}/${Date.now()}.${ext}`;
+  const fileRef = storageRef(storage, path);
+  await uploadBytes(fileRef, file);
+  return getDownloadURL(fileRef);
+}
+
+interface FilePickerProps {
+  label: string;
+  hint: string;
+  color: 'teal' | 'indigo';
+  accept: string;
+  file: File | null;
+  onSelect: (f: File | null) => void;
+  uploading: boolean;
+}
+
+function FilePicker({ label, hint, color, accept, file, onSelect, uploading }: FilePickerProps) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const colors = color === 'teal'
+    ? { bg: 'bg-teal-50', border: 'border-teal-200', text: 'text-teal-800', hint: 'text-teal-700', dashed: 'border-teal-300 hover:border-teal-500 text-teal-700 hover:bg-teal-50', icon: 'text-teal-600', badge: 'border-teal-300' }
+    : { bg: 'bg-indigo-50', border: 'border-indigo-200', text: 'text-indigo-800', hint: 'text-indigo-700', dashed: 'border-indigo-300 hover:border-indigo-500 text-indigo-700 hover:bg-indigo-50', icon: 'text-indigo-600', badge: 'border-indigo-300' };
+
+  return (
+    <div className={`p-5 ${colors.bg} rounded-xl border ${colors.border}`}>
+      <h4 className={`font-bold ${colors.text} flex items-center gap-2 mb-2`}>
+        <Paperclip className="w-4 h-4" /> {label}
+      </h4>
+      <p className={`text-xs ${colors.hint} mb-3`}>{hint}</p>
+      <input
+        ref={inputRef}
+        type="file"
+        accept={accept}
+        onChange={e => onSelect(e.target.files?.[0] ?? null)}
+        className="hidden"
+      />
+      {file ? (
+        <div className={`flex items-center gap-3 bg-white border ${colors.badge} rounded-lg px-4 py-2.5`}>
+          {uploading
+            ? <Loader2 className={`w-4 h-4 ${colors.icon} shrink-0 animate-spin`} />
+            : <Paperclip className={`w-4 h-4 ${colors.icon} shrink-0`} />}
+          <span className="text-sm text-slate-700 font-medium truncate flex-1">{file.name}</span>
+          {!uploading && (
+            <button
+              type="button"
+              onClick={() => { onSelect(null); if (inputRef.current) inputRef.current.value = ''; }}
+              className="text-slate-400 hover:text-red-500 transition-colors shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => inputRef.current?.click()}
+          className={`w-full flex items-center justify-center gap-2 border-2 border-dashed ${colors.dashed} bg-white font-semibold text-sm py-2.5 px-4 rounded-lg transition-all`}
+        >
+          <Upload className="w-4 h-4" /> Seleccionar archivo
+        </button>
+      )}
+    </div>
+  );
+}
+
 export default function CartaPorteForm({ viajeId, onSuccess }: CartaPorteFormProps) {
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [uploadingFactura, setUploadingFactura] = useState(false);
+  const [uploadingManiobras, setUploadingManiobras] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+
+  const [facturaFile, setFacturaFile] = useState<File | null>(null);
+  const [maniobrasFile, setManiobrasFile] = useState<File | null>(null);
 
   const [origenRS, setOrigenRS] = useState('');
   const [origenRFC, setOrigenRFC] = useState('');
@@ -28,15 +102,32 @@ export default function CartaPorteForm({ viajeId, onSuccess }: CartaPorteFormPro
   const [valor, setValor] = useState('');
   const [fechaVencimiento, setFechaVencimiento] = useState('');
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0] ?? null;
-    setSelectedFile(file);
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: { preventDefault(): void }) => {
     e.preventDefault();
     setIsSubmitting(true);
     setError(null);
+
+    let facturaUrl: string | undefined;
+    let maniobrasUrl: string | undefined;
+
+    try {
+      if (facturaFile) {
+        setUploadingFactura(true);
+        facturaUrl = await uploadFile(facturaFile, viajeId, 'factura');
+        setUploadingFactura(false);
+      }
+      if (maniobrasFile) {
+        setUploadingManiobras(true);
+        maniobrasUrl = await uploadFile(maniobrasFile, viajeId, 'maniobras');
+        setUploadingManiobras(false);
+      }
+    } catch (err: any) {
+      setUploadingFactura(false);
+      setUploadingManiobras(false);
+      setError('Error al subir archivos. Verifica tu conexión e intenta de nuevo.');
+      setIsSubmitting(false);
+      return;
+    }
 
     const data: CartaPorteData = {
       origen: { razonSocial: origenRS, rfc: origenRFC, cp: origenCP },
@@ -47,7 +138,10 @@ export default function CartaPorteForm({ viajeId, onSuccess }: CartaPorteFormPro
         valorDeclarado: parseFloat(valor),
       },
       fechaVencimientoDiasLibres: fechaVencimiento,
-      facturaFileName: selectedFile?.name,
+      facturaUrl,
+      facturaFileName: facturaFile?.name,
+      maniobrasUrl,
+      maniobrasFileName: maniobrasFile?.name,
     };
 
     const result = await submitCartaPorteData(viajeId, data);
@@ -59,6 +153,8 @@ export default function CartaPorteForm({ viajeId, onSuccess }: CartaPorteFormPro
       setError(result.error || 'Ocurrió un error inesperado al guardar los datos.');
     }
   };
+
+  const isUploading = uploadingFactura || uploadingManiobras;
 
   return (
     <div className="bg-white rounded-2xl border border-purple-200 shadow-md overflow-hidden relative">
@@ -74,18 +170,20 @@ export default function CartaPorteForm({ viajeId, onSuccess }: CartaPorteFormPro
               Instrucciones de Embarque
             </h3>
             <p className="text-sm text-slate-500">
-              Proporciona los datos fiscales de tu carga para que generemos el complemento Carta Porte exigido por el SAT.
+              Proporciona los datos fiscales y documentos de tu carga para el complemento Carta Porte SAT.
             </p>
           </div>
         </div>
 
         {error && (
-          <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-xl text-red-700 text-sm font-medium">
+          <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-xl text-red-700 text-sm font-medium flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             {error}
           </div>
         )}
 
         <form onSubmit={handleSubmit} className="space-y-8">
+
           {/* ORIGEN / DESTINO */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
             <div className="space-y-4 p-5 bg-slate-50 rounded-xl border border-slate-100">
@@ -174,72 +272,62 @@ export default function CartaPorteForm({ viajeId, onSuccess }: CartaPorteFormPro
             </div>
           </div>
 
-          {/* DÍAS LIBRES + FACTURA */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {/* Fecha Vencimiento Días Libres */}
-            <div className="p-5 bg-amber-50 rounded-xl border border-amber-200">
-              <h4 className="font-bold text-amber-800 flex items-center gap-2 mb-3">
-                <Calendar className="w-4 h-4" /> Vencimiento Días Libres (Puerto)
-              </h4>
-              <p className="text-xs text-amber-700 mb-3">
-                Fecha límite antes de que el puerto genere cargos por almacenaje. Crítico para calcular ahorros.
-              </p>
-              <input
-                required
-                type="date"
-                value={fechaVencimiento}
-                onChange={e => setFechaVencimiento(e.target.value)}
-                className="w-full px-4 py-2.5 rounded-lg border border-amber-300 bg-white outline-none focus:ring-2 focus:ring-amber-400 text-sm font-medium text-slate-700"
-              />
-            </div>
-
-            {/* Factura / Packing List */}
-            <div className="p-5 bg-teal-50 rounded-xl border border-teal-200">
-              <h4 className="font-bold text-teal-800 flex items-center gap-2 mb-3">
-                <Paperclip className="w-4 h-4" /> Factura Comercial / Packing List
-              </h4>
-              <p className="text-xs text-teal-700 mb-3">
-                Adjunta el documento comercial para que el transportista pueda timbrarlo junto con la Carta Porte.
-              </p>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".pdf,.xml,.xlsx,.xls,.jpg,.png"
-                onChange={handleFileChange}
-                className="hidden"
-              />
-              {selectedFile ? (
-                <div className="flex items-center gap-3 bg-white border border-teal-300 rounded-lg px-4 py-2.5">
-                  <Paperclip className="w-4 h-4 text-teal-600 shrink-0" />
-                  <span className="text-sm text-slate-700 font-medium truncate flex-1">{selectedFile.name}</span>
-                  <button
-                    type="button"
-                    onClick={() => { setSelectedFile(null); if (fileInputRef.current) fileInputRef.current.value = ''; }}
-                    className="text-slate-400 hover:text-red-500 transition-colors shrink-0"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="w-full flex items-center justify-center gap-2 border-2 border-dashed border-teal-300 hover:border-teal-500 bg-white hover:bg-teal-50 text-teal-700 font-semibold text-sm py-2.5 px-4 rounded-lg transition-all"
-                >
-                  <Paperclip className="w-4 h-4" /> Seleccionar archivo
-                </button>
-              )}
-            </div>
+          {/* DÍAS LIBRES */}
+          <div className="p-5 bg-amber-50 rounded-xl border border-amber-200">
+            <h4 className="font-bold text-amber-800 flex items-center gap-2 mb-2">
+              <Calendar className="w-4 h-4" /> Vencimiento Días Libres (Puerto)
+            </h4>
+            <p className="text-xs text-amber-700 mb-3">
+              Fecha límite antes de que el puerto genere cargos por almacenaje. Crítico para calcular ahorros.
+            </p>
+            <input
+              required
+              type="date"
+              value={fechaVencimiento}
+              onChange={e => setFechaVencimiento(e.target.value)}
+              className="w-full px-4 py-2.5 rounded-lg border border-amber-300 bg-white outline-none focus:ring-2 focus:ring-amber-400 text-sm font-medium text-slate-700"
+            />
           </div>
 
-          <div className="flex justify-end pt-4">
+          {/* DOCUMENTOS */}
+          <div>
+            <h4 className="font-bold text-slate-700 flex items-center gap-2 mb-3 text-sm uppercase tracking-wider">
+              <Paperclip className="w-4 h-4 text-slate-400" /> Documentos adjuntos
+            </h4>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <FilePicker
+                label="Factura Comercial / Packing List"
+                hint="Adjunta el documento comercial para que el transportista pueda timbrarlo junto con la Carta Porte."
+                color="teal"
+                accept=".pdf,.xml,.xlsx,.xls,.jpg,.png"
+                file={facturaFile}
+                onSelect={setFacturaFile}
+                uploading={uploadingFactura}
+              />
+              <FilePicker
+                label="Maniobras de Retiro en Terminal"
+                hint="Instrucciones de la naviera o terminal para el retiro físico del contenedor: cita, pin, accesos y requisitos especiales."
+                color="indigo"
+                accept=".pdf,.jpg,.png,.doc,.docx"
+                file={maniobrasFile}
+                onSelect={setManiobrasFile}
+                uploading={uploadingManiobras}
+              />
+            </div>
+            <p className="text-xs text-slate-400 mt-2 flex items-center gap-1">
+              <Truck className="w-3 h-3" /> El documento de maniobras es requerido por el operador para coordinar la cita en terminal antes de asignar la unidad.
+            </p>
+          </div>
+
+          <div className="flex justify-end pt-2">
             <button
-              disabled={isSubmitting}
+              disabled={isSubmitting || isUploading}
               type="submit"
               className="bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-bold py-3.5 px-8 rounded-xl shadow-md transition-all flex items-center justify-center gap-2 w-full md:w-auto disabled:opacity-70"
             >
-              {isSubmitting ? (
-                <><Loader2 className="w-5 h-5 animate-spin" /> Procesando Datos...</>
+              {isSubmitting || isUploading ? (
+                <><Loader2 className="w-5 h-5 animate-spin" />
+                  {isUploading ? 'Subiendo archivos...' : 'Procesando datos...'}</>
               ) : (
                 <><FileCheck className="w-5 h-5" /> Confirmar Instrucciones de Embarque</>
               )}

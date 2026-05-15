@@ -1,14 +1,15 @@
 "use client";
 
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { provisionNewClient } from '@/app/actions/onboarding';
-import { sendExpedienteToCarrier, getAllViajesOperaciones, getUsuarios, createClienteDirecto, getLeadsFromFirestore, getConversionStats, getViajesParaConciliacion, marcarComisionesSolicitadas, type Viaje, type Usuario, type LeadProspecto, type ConversionStats } from '@/app/actions/operations';
+import { sendExpedienteToCarrier, getAllViajesOperaciones, getUsuarios, createClienteDirecto, getLeadsFromFirestore, getConversionStats, getViajesParaConciliacion, marcarComisionesSolicitadas, crearViaje, type Viaje, type Usuario, type LeadProspecto, type ConversionStats } from '@/app/actions/operations';
 import { clearSession } from '@/app/actions/session';
 import {
   CheckCircle2, UserPlus, Users, Search, Copy, Loader2,
-  ArrowRight, LayoutDashboard, Truck, Briefcase, Send, MapPin, X, Eye, EyeOff, DollarSign, LogOut
+  ArrowRight, LayoutDashboard, Truck, Briefcase, Send, MapPin, X, Eye, EyeOff, DollarSign, LogOut, RefreshCw, AlertTriangle, Plus,
 } from 'lucide-react';
+import { Toast, useToast } from '@/components/Toast';
 import Link from 'next/link';
 
 type ExpedienteEstatus = 'Pendiente' | 'Enviando' | 'Expediente Enviado' | 'Error';
@@ -33,12 +34,14 @@ export default function AdminPage() {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<'pipeline' | 'viajes' | 'clientes' | 'conciliacion'>('pipeline');
   const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const { toast, showToast, dismissToast } = useToast();
 
   const handleLogout = async () => {
     setIsLoggingOut(true);
     await clearSession();
     router.push('/login');
   };
+
   const [comisiones, setComisiones] = useState<Viaje[]>([]);
   const [isLoadingComisiones, setIsLoadingComisiones] = useState(false);
   const [selectedComisiones, setSelectedComisiones] = useState<Set<string>>(new Set());
@@ -46,9 +49,10 @@ export default function AdminPage() {
 
   const [leads, setLeads] = useState<LeadProspecto[]>([]);
   const [isLoadingLeads, setIsLoadingLeads] = useState(false);
+  const [isRefreshingStats, setIsRefreshingStats] = useState(false);
   const [conversionStats, setConversionStats] = useState<ConversionStats | null>(null);
   const [processingEmail, setProcessingEmail] = useState<string | null>(null);
-  const [notification, setNotification] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+  const [leadToConvert, setLeadToConvert] = useState<LeadProspecto | null>(null);
 
   const [viajes, setViajes] = useState<ViajeActivo[]>([]);
   const [isLoadingViajes, setIsLoadingViajes] = useState(false);
@@ -57,20 +61,31 @@ export default function AdminPage() {
 
   const [searchTerm, setSearchTerm] = useState('');
 
-  // Modal "Nuevo Cliente"
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [createForm, setCreateForm] = useState({ nombre: '', empresa: '', email: '', telefono: '' });
   const [isCreating, setIsCreating] = useState(false);
   const [createResult, setCreateResult] = useState<{ tempPassword: string } | null>(null);
   const [showPassword, setShowPassword] = useState(false);
 
+  // Modal "Nuevo Viaje"
+  const [showNuevoViajeModal, setShowNuevoViajeModal] = useState(false);
+  const [clientesForSelect, setClientesForSelect] = useState<Usuario[]>([]);
+  const [isLoadingClientesForSelect, setIsLoadingClientesForSelect] = useState(false);
+  const [isCreatingViaje, setIsCreatingViaje] = useState(false);
+  const [nuevoViajeForm, setNuevoViajeForm] = useState({
+    clienteId: '',
+    empresa: '',
+    origen: '',
+    destino: '',
+    tipo: 'Sencillo' as 'Full' | 'Sencillo',
+    contenedor: '',
+    numeroBL: '',
+  });
+
   useEffect(() => {
     if (activeTab === 'pipeline' && leads.length === 0) {
       setIsLoadingLeads(true);
-      Promise.all([
-        getLeadsFromFirestore(),
-        getConversionStats(),
-      ]).then(([leadsResult, statsResult]) => {
+      Promise.all([getLeadsFromFirestore(), getConversionStats()]).then(([leadsResult, statsResult]) => {
         if (leadsResult.success && leadsResult.data) setLeads(leadsResult.data);
         if (statsResult.success && statsResult.data) setConversionStats(statsResult.data);
         setIsLoadingLeads(false);
@@ -80,17 +95,19 @@ export default function AdminPage() {
       setIsLoadingViajes(true);
       getAllViajesOperaciones().then(result => {
         if (result.success && result.data) {
-          setViajes(result.data.map(v => ({
-            id: v.id,
-            cliente: v.empresa ?? v.clienteId,
-            origen: v.origen,
-            destino: v.destino,
-            contenedor: v.contenedor ?? '—',
-            tipo: v.tipo,
-            estatus: v.estatus,
-            tieneDatosCartaPorte: !!v.datosCartaPorte,
-            expedienteEstatus: 'Pendiente' as ExpedienteEstatus,
-          })));
+          setViajes(result.data
+            .filter(v => v.estatus !== 'Entregado' && v.estatus !== 'Cancelado')
+            .map(v => ({
+              id: v.id,
+              cliente: v.empresa ?? v.clienteId,
+              origen: v.origen,
+              destino: v.destino,
+              contenedor: v.contenedor ?? '—',
+              tipo: v.tipo,
+              estatus: v.estatus,
+              tieneDatosCartaPorte: !!v.datosCartaPorte,
+              expedienteEstatus: 'Pendiente' as ExpedienteEstatus,
+            })));
         }
         setIsLoadingViajes(false);
       });
@@ -111,9 +128,12 @@ export default function AdminPage() {
     }
   }, [activeTab]);
 
-  const showNotification = (message: string, type: 'success' | 'error') => {
-    setNotification({ message, type });
-    setTimeout(() => setNotification(null), 5000);
+  const refreshStats = async () => {
+    setIsRefreshingStats(true);
+    const [leadsResult, statsResult] = await Promise.all([getLeadsFromFirestore(), getConversionStats()]);
+    if (leadsResult.success && leadsResult.data) setLeads(leadsResult.data);
+    if (statsResult.success && statsResult.data) setConversionStats(statsResult.data);
+    setIsRefreshingStats(false);
   };
 
   const handleSolicitarComisiones = async () => {
@@ -121,22 +141,22 @@ export default function AdminPage() {
     setIsSolicitando(true);
     const result = await marcarComisionesSolicitadas(Array.from(selectedComisiones));
     if (result.success) {
-      showNotification('Comisiones marcadas como solicitadas.', 'success');
+      showToast('Comisiones marcadas como solicitadas.', 'success');
       setComisiones(prev => prev.filter(v => !selectedComisiones.has(v.id)));
       setSelectedComisiones(new Set());
     } else {
-      showNotification(result.error || 'Error al solicitar.', 'error');
+      showToast(result.error || 'Error al solicitar.', 'error');
     }
     setIsSolicitando(false);
   };
-  
+
   const toggleComision = (id: string) => {
     const newSet = new Set(selectedComisiones);
     if (newSet.has(id)) newSet.delete(id);
     else newSet.add(id);
     setSelectedComisiones(newSet);
   };
-  
+
   const toggleAllComisiones = () => {
     if (selectedComisiones.size === comisiones.length) {
       setSelectedComisiones(new Set());
@@ -145,7 +165,10 @@ export default function AdminPage() {
     }
   };
 
-  const handleConvertirLead = async (lead: LeadProspecto) => {
+  const handleConfirmConvertirLead = async () => {
+    if (!leadToConvert) return;
+    const lead = leadToConvert;
+    setLeadToConvert(null);
     setProcessingEmail(lead.email);
     try {
       const result = await provisionNewClient({
@@ -160,13 +183,13 @@ export default function AdminPage() {
         tipoContenedor: lead.tipoContenedor,
       });
       if (result.success) {
-        showNotification('Cliente provisionado. Accesos enviados y viaje creado en consola operativa.', 'success');
+        showToast('Cliente provisionado. Accesos enviados y viaje creado en consola operativa.', 'success');
         setLeads(prev => prev.filter(l => l.email !== lead.email));
       } else {
-        showNotification(result.error || 'Error al provisionar cliente.', 'error');
+        showToast(result.error || 'Error al provisionar cliente.', 'error');
       }
     } catch {
-      showNotification('Error crítico de red o servidor.', 'error');
+      showToast('Error crítico de red o servidor.', 'error');
     } finally {
       setProcessingEmail(null);
     }
@@ -178,14 +201,14 @@ export default function AdminPage() {
       const result = await sendExpedienteToCarrier(viajeId);
       if (result.success) {
         setViajes(prev => prev.map(v => v.id === viajeId ? { ...v, expedienteEstatus: 'Expediente Enviado' } : v));
-        showNotification(`Expediente de ${viajeId} enviado al transportista.`, 'success');
+        showToast(`Expediente de ${viajeId} enviado al transportista.`, 'success');
       } else {
         setViajes(prev => prev.map(v => v.id === viajeId ? { ...v, expedienteEstatus: 'Error' } : v));
-        showNotification(result.error || 'Error al enviar expediente.', 'error');
+        showToast(result.error || 'Error al enviar expediente.', 'error');
       }
     } catch {
       setViajes(prev => prev.map(v => v.id === viajeId ? { ...v, expedienteEstatus: 'Error' } : v));
-      showNotification('Error crítico de red o servidor.', 'error');
+      showToast('Error crítico de red o servidor.', 'error');
     }
   };
 
@@ -194,7 +217,7 @@ export default function AdminPage() {
     c.email.toLowerCase().includes(searchTerm.toLowerCase())
   );
 
-  const handleCreateCliente = async (e: React.FormEvent) => {
+  const handleCreateCliente = async (e: { preventDefault(): void }) => {
     e.preventDefault();
     setIsCreating(true);
     const result = await createClienteDirecto(
@@ -203,7 +226,6 @@ export default function AdminPage() {
     setIsCreating(false);
     if (result.success && result.tempPassword) {
       setCreateResult({ tempPassword: result.tempPassword });
-      // Agregar a la lista local sin recargar
       setClientes(prev => [...prev, {
         id: '...',
         nombre: createForm.nombre,
@@ -212,7 +234,7 @@ export default function AdminPage() {
         role: 'cliente',
       }]);
     } else {
-      showNotification(result.error || 'Error al crear cliente.', 'error');
+      showToast(result.error || 'Error al crear cliente.', 'error');
       setShowCreateModal(false);
     }
   };
@@ -224,8 +246,126 @@ export default function AdminPage() {
     setShowPassword(false);
   };
 
+  const handleOpenNuevoViaje = async () => {
+    setShowNuevoViajeModal(true);
+    if (clientesForSelect.length === 0) {
+      setIsLoadingClientesForSelect(true);
+      const result = await getUsuarios();
+      if (result.success && result.data) {
+        setClientesForSelect(result.data.filter(u => u.role === 'cliente'));
+      }
+      setIsLoadingClientesForSelect(false);
+    }
+  };
+
+  const handleNuevoViajeSubmit = async (e: { preventDefault(): void }) => {
+    e.preventDefault();
+    if (!nuevoViajeForm.clienteId) return;
+    setIsCreatingViaje(true);
+    const result = await crearViaje({
+      clienteId: nuevoViajeForm.clienteId,
+      empresa: nuevoViajeForm.empresa,
+      origen: nuevoViajeForm.origen,
+      destino: nuevoViajeForm.destino,
+      tipo: nuevoViajeForm.tipo,
+      contenedor: nuevoViajeForm.contenedor || undefined,
+      numeroBL: nuevoViajeForm.numeroBL || undefined,
+    });
+    setIsCreatingViaje(false);
+    if (result.success) {
+      showToast(`Viaje ${result.viajeId} creado. El cliente recibirá notificación por correo.`, 'success');
+      setShowNuevoViajeModal(false);
+      setNuevoViajeForm({ clienteId: '', empresa: '', origen: '', destino: '', tipo: 'Sencillo', contenedor: '', numeroBL: '' });
+      // Refrescar lista de viajes si el tab está activo
+      setViajes([]);
+      if (activeTab === 'viajes') {
+        setIsLoadingViajes(true);
+        getAllViajesOperaciones().then(res => {
+          if (res.success && res.data) {
+            setViajes(res.data
+              .filter(v => v.estatus !== 'Entregado' && v.estatus !== 'Cancelado')
+              .map(v => ({
+                id: v.id,
+                cliente: v.empresa ?? v.clienteId,
+                origen: v.origen,
+                destino: v.destino,
+                contenedor: v.contenedor ?? '—',
+                tipo: v.tipo,
+                estatus: v.estatus,
+                tieneDatosCartaPorte: !!v.datosCartaPorte,
+                expedienteEstatus: 'Pendiente' as ExpedienteEstatus,
+              })));
+          }
+          setIsLoadingViajes(false);
+        });
+      }
+    } else {
+      showToast(result.error || 'Error al crear el viaje.', 'error');
+    }
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 p-6 md:p-12 font-inter pb-24 relative">
+
+      {toast && <Toast message={toast.message} type={toast.type} onDismiss={dismissToast} />}
+
+      {/* MODAL: CONFIRMACIÓN CONVERTIR LEAD */}
+      {leadToConvert && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-3xl shadow-2xl w-full max-w-md p-8 relative animate-in fade-in zoom-in-95 duration-200">
+            <button onClick={() => setLeadToConvert(null)} className="absolute top-4 right-4 text-slate-400 hover:text-slate-700 transition-colors">
+              <X className="w-5 h-5" />
+            </button>
+            <div className="flex items-center gap-3 mb-6">
+              <div className="w-12 h-12 bg-amber-100 rounded-2xl flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-6 h-6 text-amber-600" />
+              </div>
+              <div>
+                <h2 className="font-montserrat font-bold text-xl text-slate-900">Confirmar Conversión</h2>
+                <p className="text-slate-500 text-sm mt-0.5">Se creará una cuenta de Firebase Auth y un viaje operativo.</p>
+              </div>
+            </div>
+            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-5 space-y-3 mb-6 text-sm">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Empresa</span>
+                <span className="font-bold text-slate-800">{leadToConvert.empresa}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Contacto</span>
+                <span className="font-semibold text-slate-700">{leadToConvert.nombre}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Correo</span>
+                <span className="font-mono text-xs text-slate-700 text-right">{leadToConvert.email}</span>
+              </div>
+              <div className="flex justify-between border-t border-slate-200 pt-3">
+                <span className="text-slate-500">Ruta</span>
+                <span className="font-semibold text-[#7C3AED] text-right">{leadToConvert.origen} → {leadToConvert.destino}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">Configuración</span>
+                <span className="font-bold text-slate-800">{leadToConvert.configuracion} · {leadToConvert.pesoTon} Tons</span>
+              </div>
+            </div>
+            <div className="flex gap-3">
+              <button
+                onClick={() => setLeadToConvert(null)}
+                className="flex-1 py-3 px-4 rounded-xl border border-slate-200 text-slate-600 font-semibold hover:bg-slate-50 transition-colors"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={handleConfirmConvertirLead}
+                disabled={!!processingEmail}
+                className="flex-1 bg-[#7C3AED] hover:bg-[#6D28D9] disabled:bg-slate-300 text-white font-semibold py-3 px-4 rounded-xl transition-colors flex items-center justify-center gap-2"
+              >
+                {processingEmail ? <Loader2 className="w-4 h-4 animate-spin" /> : <Truck className="w-4 h-4" />}
+                Convertir a Cliente
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* MODAL: NUEVO CLIENTE */}
       {showCreateModal && (
@@ -236,7 +376,6 @@ export default function AdminPage() {
             </button>
 
             {createResult ? (
-              /* Pantalla de éxito: mostrar credenciales */
               <div className="text-center">
                 <div className="w-14 h-14 bg-emerald-100 rounded-2xl flex items-center justify-center mx-auto mb-4">
                   <CheckCircle2 className="w-7 h-7 text-emerald-600" />
@@ -277,7 +416,6 @@ export default function AdminPage() {
                 </button>
               </div>
             ) : (
-              /* Formulario de creación */
               <>
                 <div className="mb-6">
                   <div className="w-12 h-12 bg-purple-100 rounded-2xl flex items-center justify-center mb-4">
@@ -341,15 +479,103 @@ export default function AdminPage() {
         </div>
       )}
 
-      {/* TOAST */}
-      {notification && (
-        <div className={`fixed top-6 right-6 z-50 animate-in slide-in-from-right-8 fade-in duration-300 max-w-sm w-full shadow-2xl rounded-2xl border flex items-start gap-3 p-4 ${
-          notification.type === 'success' ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-red-50 border-red-200 text-red-800'
-        }`}>
-          <CheckCircle2 className="w-5 h-5 mt-0.5 shrink-0" />
-          <div>
-            <h4 className="font-bold text-sm">{notification.type === 'success' ? 'Éxito' : 'Error'}</h4>
-            <p className="text-sm opacity-90 mt-0.5">{notification.message}</p>
+      {/* MODAL: NUEVO VIAJE */}
+      {showNuevoViajeModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-3xl shadow-2xl w-full max-w-lg p-8 relative animate-in fade-in zoom-in-95 duration-200">
+            <button onClick={() => setShowNuevoViajeModal(false)} className="absolute top-4 right-4 text-slate-400 hover:text-slate-700 transition-colors">
+              <X className="w-5 h-5" />
+            </button>
+            <div className="mb-6">
+              <div className="w-12 h-12 bg-teal-100 rounded-2xl flex items-center justify-center mb-4">
+                <Truck className="w-6 h-6 text-teal-600" />
+              </div>
+              <h2 className="font-montserrat font-bold text-xl text-slate-900">Nuevo Viaje</h2>
+              <p className="text-slate-500 text-sm mt-1">Se creará el viaje y el cliente recibirá notificación para aceptarlo y subir su documentación.</p>
+            </div>
+            <form onSubmit={handleNuevoViajeSubmit} className="space-y-4">
+              <div>
+                <label className="text-xs font-semibold text-slate-600 uppercase tracking-wider block mb-1">Cliente</label>
+                {isLoadingClientesForSelect ? (
+                  <div className="w-full px-4 py-3 rounded-xl border border-slate-200 bg-slate-50 animate-pulse h-11" />
+                ) : (
+                  <select
+                    required
+                    value={nuevoViajeForm.clienteId}
+                    onChange={e => {
+                      const selected = clientesForSelect.find(c => c.id === e.target.value);
+                      setNuevoViajeForm(f => ({ ...f, clienteId: e.target.value, empresa: selected?.empresa ?? '' }));
+                    }}
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#7C3AED] bg-slate-50"
+                  >
+                    <option value="">— Selecciona un cliente —</option>
+                    {clientesForSelect.map(c => (
+                      <option key={c.id} value={c.id}>{c.empresa} ({c.email})</option>
+                    ))}
+                  </select>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="text-xs font-semibold text-slate-600 uppercase tracking-wider block mb-1">Origen</label>
+                  <input
+                    required
+                    value={nuevoViajeForm.origen}
+                    onChange={e => setNuevoViajeForm(f => ({ ...f, origen: e.target.value }))}
+                    placeholder="Veracruz, Ver."
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#7C3AED] bg-slate-50"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-slate-600 uppercase tracking-wider block mb-1">Destino</label>
+                  <input
+                    required
+                    value={nuevoViajeForm.destino}
+                    onChange={e => setNuevoViajeForm(f => ({ ...f, destino: e.target.value }))}
+                    placeholder="CDMX, CDMX"
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#7C3AED] bg-slate-50"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="text-xs font-semibold text-slate-600 uppercase tracking-wider block mb-1">Configuración</label>
+                  <select
+                    value={nuevoViajeForm.tipo}
+                    onChange={e => setNuevoViajeForm(f => ({ ...f, tipo: e.target.value as 'Full' | 'Sencillo' }))}
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#7C3AED] bg-slate-50"
+                  >
+                    <option value="Sencillo">Sencillo</option>
+                    <option value="Full">Full</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-slate-600 uppercase tracking-wider block mb-1">Contenedor <span className="text-slate-400 normal-case font-normal">(opcional)</span></label>
+                  <input
+                    value={nuevoViajeForm.contenedor}
+                    onChange={e => setNuevoViajeForm(f => ({ ...f, contenedor: e.target.value }))}
+                    placeholder="MSCU1234567"
+                    className="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#7C3AED] bg-slate-50"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-600 uppercase tracking-wider block mb-1">Número BL <span className="text-slate-400 normal-case font-normal">(opcional)</span></label>
+                <input
+                  value={nuevoViajeForm.numeroBL}
+                  onChange={e => setNuevoViajeForm(f => ({ ...f, numeroBL: e.target.value }))}
+                  placeholder="MEDUV1234567"
+                  className="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#7C3AED] bg-slate-50"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={isCreatingViaje || !nuevoViajeForm.clienteId}
+                className="w-full bg-teal-600 hover:bg-teal-700 disabled:bg-slate-300 text-white font-semibold py-3.5 rounded-xl transition-colors flex items-center justify-center gap-2 mt-2"
+              >
+                {isCreatingViaje ? <><Loader2 className="w-4 h-4 animate-spin" /> Creando...</> : <><Plus className="w-4 h-4" /> Crear Viaje y Notificar Cliente</>}
+              </button>
+            </form>
           </div>
         </div>
       )}
@@ -374,9 +600,7 @@ export default function AdminPage() {
               className="flex items-center gap-2 bg-slate-900 hover:bg-red-600 disabled:bg-slate-400 text-white px-4 py-2.5 rounded-full font-semibold transition-colors shadow-sm text-sm"
               title="Cerrar sesión"
             >
-              {isLoggingOut
-                ? <Loader2 className="w-4 h-4 animate-spin" />
-                : <LogOut className="w-4 h-4" />}
+              {isLoggingOut ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogOut className="w-4 h-4" />}
               <span className="hidden sm:inline">{isLoggingOut ? 'Saliendo...' : 'Cerrar sesión'}</span>
             </button>
           </div>
@@ -408,37 +632,49 @@ export default function AdminPage() {
         {activeTab === 'pipeline' && (
           <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
 
-            {/* Conversion Report KPI Banner */}
+            {/* KPI Banner */}
             {conversionStats ? (
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
-                <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
-                  <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1">Total Leads</p>
-                  <p className="text-3xl font-bold text-slate-900">{conversionStats.totalLeads}</p>
-                  <p className="text-xs text-slate-400 mt-1">Pipeline acumulado</p>
+              <div>
+                <div className="flex justify-end mb-2">
+                  <button
+                    onClick={refreshStats}
+                    disabled={isRefreshingStats}
+                    className="flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-700 disabled:opacity-50 transition-colors"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingStats ? 'animate-spin' : ''}`} />
+                    Actualizar KPIs
+                  </button>
                 </div>
-                <div className="bg-white rounded-2xl border border-emerald-200 shadow-sm p-5">
-                  <p className="text-xs font-semibold text-emerald-500 uppercase tracking-wider mb-1">Convertidos</p>
-                  <p className="text-3xl font-bold text-emerald-600">{conversionStats.convertidos}</p>
-                  <p className="text-xs text-emerald-400 mt-1">Clientes activos</p>
-                </div>
-                <div className="bg-white rounded-2xl border border-purple-200 shadow-sm p-5">
-                  <p className="text-xs font-semibold text-purple-500 uppercase tracking-wider mb-1">Tasa Conversión</p>
-                  <p className="text-3xl font-bold text-purple-600">{conversionStats.tasaConversion}%</p>
-                  <p className="text-xs text-purple-400 mt-1">Leads → Clientes</p>
-                </div>
-                <div className="bg-white rounded-2xl border border-teal-200 shadow-sm p-5">
-                  <p className="text-xs font-semibold text-teal-500 uppercase tracking-wider mb-1">Viajes este Mes</p>
-                  <p className="text-3xl font-bold text-teal-600">{conversionStats.viajesEsteMes}</p>
-                  <p className="text-xs text-teal-400 mt-1">Operaciones reales</p>
-                </div>
-                <div className="bg-white rounded-2xl border border-amber-200 shadow-sm p-5">
-                  <p className="text-xs font-semibold text-amber-500 uppercase tracking-wider mb-1">Utilidad Proyectada</p>
-                  <p className="text-2xl font-bold text-amber-600">
-                    {conversionStats.utilidadProyectada > 0
-                      ? `$${Math.round(conversionStats.utilidadProyectada / 1000)}k`
-                      : '—'}
-                  </p>
-                  <p className="text-xs text-amber-400 mt-1">En Tránsito · MORF</p>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
+                  <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+                    <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1">Total Leads</p>
+                    <p className="text-3xl font-bold text-slate-900">{conversionStats.totalLeads}</p>
+                    <p className="text-xs text-slate-400 mt-1">Pipeline acumulado</p>
+                  </div>
+                  <div className="bg-white rounded-2xl border border-emerald-200 shadow-sm p-5">
+                    <p className="text-xs font-semibold text-emerald-500 uppercase tracking-wider mb-1">Convertidos</p>
+                    <p className="text-3xl font-bold text-emerald-600">{conversionStats.convertidos}</p>
+                    <p className="text-xs text-emerald-400 mt-1">Clientes activos</p>
+                  </div>
+                  <div className="bg-white rounded-2xl border border-purple-200 shadow-sm p-5">
+                    <p className="text-xs font-semibold text-purple-500 uppercase tracking-wider mb-1">Tasa Conversión</p>
+                    <p className="text-3xl font-bold text-purple-600">{conversionStats.tasaConversion}%</p>
+                    <p className="text-xs text-purple-400 mt-1">Leads → Clientes</p>
+                  </div>
+                  <div className="bg-white rounded-2xl border border-teal-200 shadow-sm p-5">
+                    <p className="text-xs font-semibold text-teal-500 uppercase tracking-wider mb-1">Viajes este Mes</p>
+                    <p className="text-3xl font-bold text-teal-600">{conversionStats.viajesEsteMes}</p>
+                    <p className="text-xs text-teal-400 mt-1">Operaciones reales</p>
+                  </div>
+                  <div className="bg-white rounded-2xl border border-amber-200 shadow-sm p-5">
+                    <p className="text-xs font-semibold text-amber-500 uppercase tracking-wider mb-1">Utilidad Proyectada</p>
+                    <p className="text-2xl font-bold text-amber-600">
+                      {conversionStats.utilidadProyectada > 0
+                        ? `$${Math.round(conversionStats.utilidadProyectada / 1000)}k`
+                        : '—'}
+                    </p>
+                    <p className="text-xs text-amber-400 mt-1">En Tránsito · MORF</p>
+                  </div>
                 </div>
               </div>
             ) : isLoadingLeads ? (
@@ -498,8 +734,8 @@ export default function AdminPage() {
                         </div>
                         <div className="shrink-0 flex items-center justify-end w-full lg:w-auto">
                           <button
-                            onClick={() => handleConvertirLead(lead)}
-                            disabled={processingEmail === lead.email}
+                            onClick={() => setLeadToConvert(lead)}
+                            disabled={!!processingEmail}
                             className="w-full lg:w-auto bg-[#7C3AED] hover:bg-[#6D28D9] disabled:bg-slate-300 text-white font-semibold py-3 px-6 rounded-xl transition-all shadow-md flex items-center justify-center gap-2"
                           >
                             {processingEmail === lead.email ? (
@@ -526,9 +762,17 @@ export default function AdminPage() {
                 <h2 className="font-montserrat font-bold text-xl text-slate-800 flex items-center gap-2">
                   <Truck className="w-6 h-6 text-[#7C3AED]" /> Viajes en Operación
                 </h2>
-                <span className="bg-teal-100 text-teal-700 font-bold px-3 py-1 rounded-full text-sm">
-                  {viajes.length} Activos
-                </span>
+                <div className="flex items-center gap-3">
+                  <span className="bg-teal-100 text-teal-700 font-bold px-3 py-1 rounded-full text-sm">
+                    {viajes.length} Activos
+                  </span>
+                  <button
+                    onClick={handleOpenNuevoViaje}
+                    className="flex items-center gap-1.5 bg-teal-600 hover:bg-teal-700 text-white font-semibold px-4 py-2 rounded-xl text-sm transition-colors shadow-sm"
+                  >
+                    <Plus className="w-4 h-4" /> Nuevo Viaje
+                  </button>
+                </div>
               </div>
 
               {isLoadingViajes ? (
@@ -536,73 +780,72 @@ export default function AdminPage() {
                   {[1, 2, 3].map(i => <div key={i} className="h-24 bg-slate-50 rounded-2xl border border-slate-200" />)}
                 </div>
               ) : viajes.length === 0 ? (
-                <div className="text-center py-12 text-slate-400">No hay viajes activos en Firestore.</div>
-              ) : null}
-              <div className="space-y-4">
-                {viajes.map((viaje) => {
-                  const enviado = viaje.expedienteEstatus === 'Expediente Enviado';
-                  const enviando = viaje.expedienteEstatus === 'Enviando';
+                <div className="text-center py-12 text-slate-400">No hay viajes activos en operación.</div>
+              ) : (
+                <div className="space-y-4">
+                  {viajes.map((viaje) => {
+                    const enviado = viaje.expedienteEstatus === 'Expediente Enviado';
+                    const enviando = viaje.expedienteEstatus === 'Enviando';
 
-                  return (
-                    <div
-                      key={viaje.id}
-                      className={`border rounded-2xl p-5 transition-colors ${
-                        enviado ? 'border-teal-200 bg-teal-50/30' : 'border-slate-200 bg-slate-50 hover:bg-white'
-                      }`}
-                    >
-                      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                        {/* Info viaje */}
-                        <div className="flex-1 space-y-2">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="bg-slate-100 text-slate-700 text-xs font-bold px-3 py-1 rounded-full uppercase tracking-wider">{viaje.id}</span>
-                            <span className={`text-xs font-bold px-3 py-1 rounded-full ${viaje.tipo === 'Full' ? 'bg-purple-100 text-purple-700' : 'bg-teal-100 text-teal-700'}`}>
-                              {viaje.tipo === 'Full' ? '🚛 FULL' : '🚚 SENCILLO'}
-                            </span>
-                            {!viaje.tieneDatosCartaPorte && (
-                              <span className="text-xs font-bold px-3 py-1 rounded-full bg-amber-100 text-amber-700">
-                                Sin instrucciones
+                    return (
+                      <div
+                        key={viaje.id}
+                        className={`border rounded-2xl p-5 transition-colors ${
+                          enviado ? 'border-teal-200 bg-teal-50/30' : 'border-slate-200 bg-slate-50 hover:bg-white'
+                        }`}
+                      >
+                        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                          <div className="flex-1 space-y-2">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="bg-slate-100 text-slate-700 text-xs font-bold px-3 py-1 rounded-full uppercase tracking-wider">{viaje.id}</span>
+                              <span className={`text-xs font-bold px-3 py-1 rounded-full ${viaje.tipo === 'Full' ? 'bg-purple-100 text-purple-700' : 'bg-teal-100 text-teal-700'}`}>
+                                {viaje.tipo === 'Full' ? '🚛 FULL' : '🚚 SENCILLO'}
                               </span>
+                              {!viaje.tieneDatosCartaPorte && (
+                                <span className="text-xs font-bold px-3 py-1 rounded-full bg-amber-100 text-amber-700">
+                                  Sin instrucciones
+                                </span>
+                              )}
+                            </div>
+                            <p className="font-bold text-slate-900">{viaje.cliente}</p>
+                            <p className="text-sm text-slate-500 flex items-center gap-1.5">
+                              <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                              {viaje.origen}
+                              <ArrowRight className="w-3 h-3 text-slate-300" />
+                              <MapPin className="w-3.5 h-3.5 text-purple-500" />
+                              {viaje.destino}
+                            </p>
+                            <p className="text-xs text-slate-400">{viaje.contenedor}</p>
+                          </div>
+
+                          <div className="shrink-0 flex flex-col items-end gap-2">
+                            <span className="text-xs text-slate-500">{viaje.estatus}</span>
+
+                            {enviado ? (
+                              <div className="flex items-center gap-2 text-teal-700 bg-teal-100 px-4 py-2 rounded-xl text-sm font-bold">
+                                <CheckCircle2 className="w-4 h-4" /> Expediente Enviado
+                              </div>
+                            ) : (
+                              <button
+                                onClick={() => handleNotificarTransportista(viaje.id)}
+                                disabled={enviando || !viaje.tieneDatosCartaPorte}
+                                title={!viaje.tieneDatosCartaPorte ? 'El cliente aún no ha enviado las instrucciones de embarque' : ''}
+                                className="flex items-center gap-2 bg-[#7C3AED] hover:bg-[#6D28D9] disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-semibold py-2.5 px-5 rounded-xl transition-all shadow-md text-sm"
+                              >
+                                {enviando ? (
+                                  <><Loader2 className="w-4 h-4 animate-spin" /> Enviando...</>
+                                ) : (
+                                  <><Send className="w-4 h-4" /> Notificar a Transportista</>
+                                )}
+                              </button>
                             )}
                           </div>
-                          <p className="font-bold text-slate-900">{viaje.cliente}</p>
-                          <p className="text-sm text-slate-500 flex items-center gap-1.5">
-                            <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                            {viaje.origen}
-                            <ArrowRight className="w-3 h-3 text-slate-300" />
-                            <MapPin className="w-3.5 h-3.5 text-purple-500" />
-                            {viaje.destino}
-                          </p>
-                          <p className="text-xs text-slate-400">{viaje.contenedor}</p>
-                        </div>
-
-                        {/* Estatus + acción */}
-                        <div className="shrink-0 flex flex-col items-end gap-2">
-                          <span className="text-xs text-slate-500">{viaje.estatus}</span>
-
-                          {enviado ? (
-                            <div className="flex items-center gap-2 text-teal-700 bg-teal-100 px-4 py-2 rounded-xl text-sm font-bold">
-                              <CheckCircle2 className="w-4 h-4" /> Expediente Enviado
-                            </div>
-                          ) : (
-                            <button
-                              onClick={() => handleNotificarTransportista(viaje.id)}
-                              disabled={enviando || !viaje.tieneDatosCartaPorte}
-                              title={!viaje.tieneDatosCartaPorte ? 'El cliente aún no ha enviado las instrucciones de embarque' : ''}
-                              className="flex items-center gap-2 bg-[#7C3AED] hover:bg-[#6D28D9] disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-semibold py-2.5 px-5 rounded-xl transition-all shadow-md text-sm"
-                            >
-                              {enviando ? (
-                                <><Loader2 className="w-4 h-4 animate-spin" /> Enviando...</>
-                              ) : (
-                                <><Send className="w-4 h-4" /> Notificar a Transportista</>
-                              )}
-                            </button>
-                          )}
                         </div>
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -640,45 +883,44 @@ export default function AdminPage() {
                   {[1, 2, 3].map(i => <div key={i} className="h-10 bg-slate-50 rounded-lg" />)}
                 </div>
               ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-200 text-slate-500 text-xs uppercase tracking-wider">
-                      <th className="pb-3 font-semibold">Empresa</th>
-                      <th className="pb-3 font-semibold">Correo</th>
-                      <th className="pb-3 font-semibold text-right">UID (Sistema)</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredClientes.length === 0 ? (
-                      <tr>
-                        <td colSpan={3} className="py-8 text-center text-slate-400">No hay clientes registrados o no coinciden con la búsqueda.</td>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-slate-500 text-xs uppercase tracking-wider">
+                        <th className="pb-3 font-semibold">Empresa</th>
+                        <th className="pb-3 font-semibold">Correo</th>
+                        <th className="pb-3 font-semibold text-right">UID (Sistema)</th>
                       </tr>
-                    ) : (
-                      filteredClientes.map(c => (
-                        <tr key={c.id} className="border-b border-slate-100 last:border-0 hover:bg-slate-50 transition-colors">
-                          <td className="py-4 font-bold text-slate-800">{c.empresa}</td>
-                          <td className="py-4 text-slate-600 text-sm">{c.email}</td>
-                          <td className="py-4 text-right">
-                            <span className="inline-flex items-center gap-2 bg-slate-100 border border-slate-200 text-slate-600 px-3 py-1 rounded-md text-xs font-mono">
-                              {c.id.substring(0, 8)}...
-                              <button onClick={() => navigator.clipboard.writeText(c.id)} className="hover:text-[#7C3AED] transition-colors" title="Copiar UID">
-                                <Copy className="w-3 h-3" />
-                              </button>
-                            </span>
-                          </td>
+                    </thead>
+                    <tbody>
+                      {filteredClientes.length === 0 ? (
+                        <tr>
+                          <td colSpan={3} className="py-8 text-center text-slate-400">No hay clientes registrados o no coinciden con la búsqueda.</td>
                         </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                      ) : (
+                        filteredClientes.map(c => (
+                          <tr key={c.id} className="border-b border-slate-100 last:border-0 hover:bg-slate-50 transition-colors">
+                            <td className="py-4 font-bold text-slate-800">{c.empresa}</td>
+                            <td className="py-4 text-slate-600 text-sm">{c.email}</td>
+                            <td className="py-4 text-right">
+                              <span className="inline-flex items-center gap-2 bg-slate-100 border border-slate-200 text-slate-600 px-3 py-1 rounded-md text-xs font-mono">
+                                {c.id.substring(0, 8)}...
+                                <button onClick={() => navigator.clipboard.writeText(c.id)} className="hover:text-[#7C3AED] transition-colors" title="Copiar UID">
+                                  <Copy className="w-3 h-3" />
+                                </button>
+                              </span>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </div>
           </div>
         )}
 
-      
         {/* TAB 4: CONCILIACIÓN */}
         {activeTab === 'conciliacion' && (
           <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">

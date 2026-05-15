@@ -16,7 +16,9 @@
       "Bash(firebase use *)",
       "Bash(firebase deploy *)",
       "Bash(git commit -m 'fix: BOM strip en Firebase init del agente WhatsApp standalone *)",
-      "Bash(node -e \"const p = require\\('./package.json'\\); console.log\\(JSON.stringify\\({tsx: p.dependencies?.tsx || p.devDependencies?.tsx, scripts: p.scripts}, null, 2\\)\\)\")"
+      "Bash(node -e \"const p = require\\('./package.json'\\); console.log\\(JSON.stringify\\({tsx: p.dependencies?.tsx || p.devDependencies?.tsx, scripts: p.scripts}, null, 2\\)\\)\")",
+      "Bash(node -e \"const p = require\\('./package.json'\\); console.log\\(JSON.stringify\\(Object.keys\\(p.dependencies\\), null, 2\\)\\)\")",
+      "Bash(findstr /n \"export async function\" src/app/actions/operations.ts)"
     ]
   }
 }

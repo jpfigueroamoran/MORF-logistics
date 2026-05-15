@@ -32,6 +32,13 @@ export interface Nota {
   createdAt: string | null;
 }
 
+export interface CitaTerminal {
+  fecha: string;
+  hora: string;
+  direccion: string;
+  notas?: string;
+}
+
 export interface Viaje {
   tarifaCotizada?: number;
   costoTransporte?: number;
@@ -44,6 +51,7 @@ export interface Viaje {
   origen: string;
   destino: string;
   contenedor: string;
+  numeroBL?: string | null;
   estatus: string;
   progreso: number;
   eta: string;
@@ -53,6 +61,8 @@ export interface Viaje {
   podUrl?: string | null;
   cuentaEspejoUrl?: string | null;
   datosCartaPorte?: any;
+  aceptadoPorCliente?: boolean;
+  citaTerminal?: CitaTerminal | null;
   createdAt?: string | null;
   fechaSalidaReal?: string | null;
 }
@@ -76,7 +86,10 @@ function serializeViaje(id: string, data: FirebaseFirestore.DocumentData): Viaje
     cartaPorteUrl: data.cartaPorteUrl ?? null,
     podUrl: data.podUrl ?? null,
     cuentaEspejoUrl: data.cuentaEspejoUrl ?? null,
+    numeroBL: data.numeroBL ?? null,
     datosCartaPorte: data.datosCartaPorte ?? null,
+    aceptadoPorCliente: data.aceptadoPorCliente ?? false,
+    citaTerminal: data.citaTerminal ?? null,
     createdAt: toISO(data.createdAt),
     fechaSalidaReal: toISO(data.fechaSalidaReal),
     tarifaCotizada: data.tarifaCotizada,
@@ -753,6 +766,200 @@ export async function marcarComisionesSolicitadas(viajesIds: string[]): Promise<
     return { success: true };
   } catch (error: any) {
     console.error('❌ Error marcarComisionesSolicitadas:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+export interface NuevoViajeInput {
+  clienteId: string;
+  empresa: string;
+  origen: string;
+  destino: string;
+  tipo: 'Full' | 'Sencillo';
+  contenedor?: string;
+  numeroBL?: string;
+}
+
+export async function crearViaje(input: NuevoViajeInput): Promise<{ success: boolean; viajeId?: string; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin' && role !== 'administrativo') {
+    return { success: false, error: 'No autorizado' };
+  }
+
+  try {
+    const viajeData = {
+      clienteId: input.clienteId,
+      empresa: input.empresa,
+      origen: input.origen,
+      destino: input.destino,
+      tipo: input.tipo,
+      contenedor: input.contenedor?.trim() || 'Por confirmar',
+      numeroBL: input.numeroBL?.trim() || null,
+      estatus: 'Pendiente de Aceptación',
+      progreso: 0,
+      eta: 'Por confirmar',
+      carrierId: PRIMARY_CARRIER_ID,
+      aceptadoPorCliente: false,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    };
+
+    const docRef = await db.collection('viajes').add(viajeData);
+
+    // Notificar al cliente por email
+    try {
+      const usuarioDoc = await db.collection('usuarios').doc(input.clienteId).get();
+      const clienteEmail = usuarioDoc.data()?.email as string | undefined;
+      if (clienteEmail) {
+        const resend = new Resend(process.env.RESEND_API_KEY);
+        await resend.emails.send({
+          from: 'MORF Logistics <operaciones@morf.mx>',
+          to: [clienteEmail],
+          subject: `Nuevo embarque disponible para aceptar — ${input.origen} → ${input.destino}`,
+          html: `
+            <div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#1e293b">
+              <div style="background:linear-gradient(135deg,#7C3AED,#14B8A6);padding:24px;border-radius:12px;margin-bottom:24px;text-align:center">
+                <h1 style="color:white;margin:0;font-size:20px">Nuevo Embarque Asignado</h1>
+              </div>
+              <p>Hola <strong>${input.empresa}</strong>,</p>
+              <p>MORF Logistics ha generado un nuevo viaje a tu nombre. Por favor ingresa a tu portal para revisarlo y aceptarlo.</p>
+              <table style="width:100%;border-collapse:collapse;font-size:14px;margin:16px 0">
+                <tr><td style="padding:8px 0;color:#64748b;font-weight:600">Ruta</td><td style="font-weight:700;color:#7C3AED">${input.origen} → ${input.destino}</td></tr>
+                <tr><td style="padding:8px 0;color:#64748b;font-weight:600">Configuración</td><td>${input.tipo}</td></tr>
+                ${input.contenedor ? `<tr><td style="padding:8px 0;color:#64748b;font-weight:600">Contenedor</td><td>${input.contenedor}</td></tr>` : ''}
+              </table>
+              <p>Una vez aceptado, deberás subir la documentación necesaria para iniciar la operación.</p>
+              <p style="color:#64748b;font-size:12px;border-top:1px solid #e2e8f0;padding-top:16px;margin-top:24px">MORF Logistics Platform</p>
+            </div>`,
+        });
+      }
+    } catch {
+      // notificación no bloquea el flujo
+    }
+
+    console.log(`✅ Viaje creado: ${docRef.id} para cliente ${input.clienteId}`);
+    return { success: true, viajeId: docRef.id };
+  } catch (error: any) {
+    console.error('❌ Error crearViaje:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+export async function aceptarViaje(viajeId: string): Promise<{ success: boolean; error?: string }> {
+  const cookieStore = await cookies();
+  const uid = cookieStore.get('user_uid')?.value;
+  if (!uid) return { success: false, error: 'No autenticado' };
+
+  try {
+    const viajeRef = db.collection('viajes').doc(viajeId);
+    const viajeDoc = await viajeRef.get();
+    if (!viajeDoc.exists) return { success: false, error: 'Viaje no encontrado' };
+
+    const data = viajeDoc.data()!;
+    if (data.clienteId !== uid) return { success: false, error: 'No tienes permisos sobre este viaje' };
+    if (data.estatus !== 'Pendiente de Aceptación') return { success: false, error: 'El viaje no está pendiente de aceptación' };
+
+    await viajeRef.update({
+      estatus: 'Pendiente de Documentación',
+      aceptadoPorCliente: true,
+      aceptadoAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    // Notificar a operaciones
+    try {
+      const resend = new Resend(process.env.RESEND_API_KEY);
+      const empresa = data.empresa ?? data.clienteId;
+      await resend.emails.send({
+        from: 'MORF Logistics <operaciones@morf.mx>',
+        to: ['operaciones@morf.mx'],
+        subject: `[Acción requerida] ${empresa} aceptó el viaje ${viajeId}`,
+        html: `
+          <div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#1e293b">
+            <h2 style="color:#7C3AED">Viaje Aceptado por Cliente</h2>
+            <p><strong>${empresa}</strong> aceptó el viaje <code>${viajeId}</code> (${data.origen ?? ''} → ${data.destino ?? ''}).</p>
+            <p>El cliente ahora tiene acceso para subir su documentación (factura, maniobras) y los datos de Carta Porte.</p>
+            <p style="color:#64748b;font-size:12px;border-top:1px solid #e2e8f0;padding-top:16px">MORF Logistics Platform</p>
+          </div>`,
+      });
+    } catch {
+      // no bloquear
+    }
+
+    return { success: true };
+  } catch (error: any) {
+    console.error('❌ Error aceptarViaje:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+export interface CitaTerminalInput {
+  fecha: string;
+  hora: string;
+  direccion: string;
+  notas?: string;
+}
+
+export async function asignarCitaTerminal(
+  viajeId: string,
+  cita: CitaTerminalInput
+): Promise<{ success: boolean; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin' && role !== 'administrativo') {
+    return { success: false, error: 'No autorizado' };
+  }
+
+  try {
+    const viajeRef = db.collection('viajes').doc(viajeId);
+    const viajeDoc = await viajeRef.get();
+    if (!viajeDoc.exists) return { success: false, error: 'Viaje no encontrado' };
+
+    const data = viajeDoc.data()!;
+
+    await viajeRef.update({
+      citaTerminal: cita,
+      estatus: 'Cita Asignada',
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    // Notificar al cliente
+    try {
+      const clienteId = data.clienteId as string | undefined;
+      if (clienteId) {
+        const usuarioDoc = await db.collection('usuarios').doc(clienteId).get();
+        const clienteEmail = usuarioDoc.data()?.email as string | undefined;
+        if (clienteEmail) {
+          const resend = new Resend(process.env.RESEND_API_KEY);
+          await resend.emails.send({
+            from: 'MORF Logistics <operaciones@morf.mx>',
+            to: [clienteEmail],
+            subject: `Cita de retiro asignada — ${data.origen ?? ''} → ${data.destino ?? ''}`,
+            html: `
+              <div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#1e293b">
+                <div style="background:linear-gradient(135deg,#7C3AED,#14B8A6);padding:24px;border-radius:12px;margin-bottom:24px;text-align:center">
+                  <h1 style="color:white;margin:0;font-size:20px">Cita de Retiro Asignada</h1>
+                </div>
+                <p>Se ha programado la cita de retiro en terminal para el viaje <strong>${viajeId}</strong>.</p>
+                <table style="width:100%;border-collapse:collapse;font-size:14px;margin:16px 0">
+                  <tr><td style="padding:10px 0;color:#64748b;font-weight:600;border-bottom:1px solid #f1f5f9">Fecha</td><td style="font-weight:700">${cita.fecha}</td></tr>
+                  <tr><td style="padding:10px 0;color:#64748b;font-weight:600;border-bottom:1px solid #f1f5f9">Hora</td><td style="font-weight:700">${cita.hora}</td></tr>
+                  <tr><td style="padding:10px 0;color:#64748b;font-weight:600;border-bottom:1px solid #f1f5f9">Dirección / Terminal</td><td>${cita.direccion}</td></tr>
+                  ${cita.notas ? `<tr><td style="padding:10px 0;color:#64748b;font-weight:600">Notas</td><td>${cita.notas}</td></tr>` : ''}
+                </table>
+                <p style="color:#64748b;font-size:12px;border-top:1px solid #e2e8f0;padding-top:16px">MORF Logistics Platform</p>
+              </div>`,
+          });
+        }
+      }
+    } catch {
+      // no bloquear
+    }
+
+    return { success: true };
+  } catch (error: any) {
+    console.error('❌ Error asignarCitaTerminal:', error);
     return { success: false, error: error.message };
   }
 }

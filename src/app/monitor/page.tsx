@@ -1,15 +1,18 @@
 "use client";
 
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import {
   LayoutDashboard, FileText, MapPin,
-  Map, AlertCircle, Clock,
-  CheckCircle2, Search, Bell, X, Send, User, ChevronRight, Activity, Rocket, Loader2,
-  Link as LinkIcon, AlertTriangle, LayoutGrid, ClipboardCheck, Square, CheckSquare,
+  Map, AlertCircle, Clock, Truck,
+  CheckCircle2, Search, X, Send, User, ChevronRight, Activity, Rocket, Loader2,
+  Link as LinkIcon, AlertTriangle, LayoutGrid, ClipboardCheck, Square, CheckSquare, LogOut,
 } from 'lucide-react';
 import { startTrip, getAllViajesOperaciones, updateViajeStatus, attachDocumentos, getSessionInfo, addNotaViaje, getNotasViaje, reportarIncidente, type Viaje, type UserRole, type Nota } from '@/app/actions/operations';
+import { clearSession } from '@/app/actions/session';
 import { TRIP_STATUSES } from '@/lib/tripConstants';
+import { Toast, useToast } from '@/components/Toast';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 
 // ═══════════════════════════════════════════
 // CONSTANTS
@@ -23,11 +26,28 @@ const CHECKLIST_ITEMS = [
   { id: 'gps',     label: 'Telemetría: Señal GPS verificada y transmitiendo' },
 ] as const;
 
+function formatEtaForDisplay(eta: string | null | undefined): string {
+  if (!eta) return '—';
+  const d = new Date(eta);
+  if (!isNaN(d.getTime())) {
+    return d.toLocaleDateString('es-MX', { weekday: 'short', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+  }
+  return eta;
+}
+
 // ═══════════════════════════════════════════
 // COMPONENT
 // ═══════════════════════════════════════════
 
 export default function MonitorDashboard() {
+  const router = useRouter();
+  const { toast, showToast, dismissToast } = useToast();
+
+  const handleLogout = async () => {
+    await clearSession();
+    router.push('/login');
+  };
+
   const [userRole, setUserRole] = useState<UserRole | null>(null);
   const [trips, setTrips] = useState<Viaje[]>([]);
   const [isLoadingTrips, setIsLoadingTrips] = useState(true);
@@ -49,7 +69,7 @@ export default function MonitorDashboard() {
   const [notas, setNotas] = useState<Nota[]>([]);
   const [isLoadingNotas, setIsLoadingNotas] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const [showEntregadoConfirm, setShowEntregadoConfirm] = useState(false);
 
   // T2a: Despacho checklist — all must be checked before Iniciar Ruta
   const [checklist, setChecklist] = useState<Record<string, boolean>>({});
@@ -67,6 +87,11 @@ export default function MonitorDashboard() {
   // T2c: Fleet view
   const [showFleetView, setShowFleetView] = useState(false);
 
+  // Live clock
+  const [currentTime, setCurrentTime] = useState(() =>
+    new Date().toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })
+  );
+
   const loadTrips = () => {
     getAllViajesOperaciones().then(result => {
       if (result.success && result.data) setTrips(result.data);
@@ -79,6 +104,12 @@ export default function MonitorDashboard() {
     loadTrips();
     const interval = setInterval(loadTrips, 30000);
     return () => clearInterval(interval);
+  }, []);
+
+  useEffect(() => {
+    const tick = () => setCurrentTime(new Date().toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' }));
+    const id = setInterval(tick, 60000);
+    return () => clearInterval(id);
   }, []);
 
   const filteredTrips = searchQuery.trim()
@@ -110,7 +141,7 @@ export default function MonitorDashboard() {
     setNewGpsDoc(trip.cuentaEspejoUrl ?? '');
     setNotas([]);
     setNotaText('');
-    setSaveError(null);
+    setShowEntregadoConfirm(false);
     setIsLoadingNotas(true);
     getNotasViaje(trip.id).then(r => {
       if (r.success && r.data) setNotas(r.data);
@@ -122,7 +153,6 @@ export default function MonitorDashboard() {
     setGpsUrlError(null);
     setTripStarted(trip.estatus === 'En Tránsito');
 
-    // Reset dispatch checklist for each new trip
     const reset: Record<string, boolean> = {};
     CHECKLIST_ITEMS.forEach(item => { reset[item.id] = false; });
     setChecklist(reset);
@@ -130,14 +160,19 @@ export default function MonitorDashboard() {
 
   const handleSaveChanges = async () => {
     if (!selectedTrip) return;
-    setIsSaving(true);
-    setSaveError(null);
 
     if (newEstatus === 'Entregado' && (!newTarifaCotizada || !newCostoTransporte)) {
-      setSaveError('Para marcar como Entregado debes capturar la tarifa cotizada y el costo de transporte.');
-      setIsSaving(false);
+      showToast('Para marcar como Entregado debes capturar la tarifa cotizada y el costo de transporte.', 'error');
       return;
     }
+
+    if (newEstatus === 'Entregado' && !showEntregadoConfirm) {
+      setShowEntregadoConfirm(true);
+      return;
+    }
+
+    setIsSaving(true);
+    setShowEntregadoConfirm(false);
 
     const statusResult = await updateViajeStatus(
       selectedTrip.id, newEstatus, newEta, 'administrativo',
@@ -146,7 +181,7 @@ export default function MonitorDashboard() {
       newCostoTransporte || undefined
     );
     if (!statusResult.success) {
-      setSaveError(statusResult.error ?? 'Error al guardar');
+      showToast(statusResult.error ?? 'Error al guardar', 'error');
       setIsSaving(false);
       return;
     }
@@ -156,7 +191,7 @@ export default function MonitorDashboard() {
     if (gpsChanged || cpChanged) {
       const docsResult = await attachDocumentos(selectedTrip.id, newCartaPorteUrl, newGpsDoc, 'administrativo');
       if (!docsResult.success) {
-        setSaveError(docsResult.error ?? 'Error al guardar documentos');
+        showToast(docsResult.error ?? 'Error al guardar documentos', 'error');
         setIsSaving(false);
         return;
       }
@@ -170,6 +205,7 @@ export default function MonitorDashboard() {
     setSelectedTrip(prev => prev ? { ...prev, estatus: newEstatus, eta: newEta, progreso: newProgreso, alerta: newAlerta.trim() || null } : null);
     setTripStarted(newEstatus === 'En Tránsito');
     setIsSaving(false);
+    showToast('Cambios guardados correctamente.', 'success');
   };
 
   const handleAddNota = async () => {
@@ -196,13 +232,13 @@ export default function MonitorDashboard() {
       setTrips(prev => prev.map(t =>
         t.id === selectedTrip.id ? { ...t, estatus: 'En Tránsito', cuentaEspejoUrl: gpsUrl } : t
       ));
+      showToast('Ruta iniciada. Unidad en tránsito.', 'success');
     } else {
       setGpsUrlError(result.error ?? 'Error al iniciar ruta');
     }
     setIsStartingTrip(false);
   };
 
-  // T2b: Save incident — writes to bitácora AND sets alerta (which triggers WA push via listener)
   const handleReportIncident = async () => {
     if (!incidentTrip || !incidentText.trim()) return;
     setIsReportingIncident(true);
@@ -219,16 +255,17 @@ export default function MonitorDashboard() {
     setIncidentText('');
     setIncidentTrip(null);
     setIsReportingIncident(false);
+    showToast('Incidente reportado. Cliente notificado por WhatsApp.', 'success');
   };
 
   const TripCard = ({ trip, onReportIncident }: { trip: Viaje; onReportIncident?: (t: Viaje) => void }) => {
     let semaforoColor = 'bg-slate-100 text-slate-500 border-slate-200';
     let semaforoText = '';
-    
+
     if (trip.datosCartaPorte?.fechaVencimientoDiasLibres) {
       const vencimiento = new Date(trip.datosCartaPorte.fechaVencimientoDiasLibres).getTime();
       const diffDias = Math.ceil((vencimiento - Date.now()) / (1000 * 60 * 60 * 24));
-      
+
       if (diffDias <= 2) {
         semaforoColor = 'bg-red-50 text-red-700 border-red-200 animate-pulse';
         semaforoText = diffDias < 0 ? `Vencido (${Math.abs(diffDias)}d)` : `${diffDias}d Libres`;
@@ -250,12 +287,12 @@ export default function MonitorDashboard() {
         <span className="text-xs font-bold font-mono text-slate-700 bg-slate-100 px-2 py-1 rounded-md">{trip.id}</span>
         <div className="flex gap-2">
           {semaforoText && (
-            <span className={`text-[10px] font-bold px-2 py-1 rounded-full border ${semaforoColor}`} title="Días libres restantes en puerto">
-              ⏳ {semaforoText}
+            <span className={`text-[10px] font-bold px-2 py-1 rounded-full border flex items-center gap-1 ${semaforoColor}`} title="Días libres restantes en puerto">
+              <Clock className="w-3 h-3" /> {semaforoText}
             </span>
           )}
-          <span className={`text-[10px] font-bold px-2 py-1 rounded-full border ${trip.tipo === 'Full' ? 'bg-purple-50 text-purple-700 border-purple-200' : 'bg-teal-50 text-teal-700 border-teal-200'}`}>
-            {trip.tipo === 'Full' ? '🚛 FULL' : '🚚 SENC'}
+          <span className={`text-[10px] font-bold px-2 py-1 rounded-full border flex items-center gap-1 ${trip.tipo === 'Full' ? 'bg-purple-50 text-purple-700 border-purple-200' : 'bg-teal-50 text-teal-700 border-teal-200'}`}>
+            <Truck className="w-3 h-3" /> {trip.tipo === 'Full' ? 'FULL' : 'SENC'}
           </span>
         </div>
       </div>
@@ -274,7 +311,7 @@ export default function MonitorDashboard() {
       <div className="pt-3 border-t border-slate-100 flex justify-between items-center mt-2">
         <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
           <Clock className="w-3.5 h-3.5 text-purple-500" />
-          {trip.eta}
+          {formatEtaForDisplay(trip.eta)}
         </div>
         <div className="flex items-center gap-2">
           {onReportIncident && (
@@ -294,6 +331,8 @@ export default function MonitorDashboard() {
 
   return (
     <div className="flex h-screen bg-slate-50 font-sans overflow-hidden">
+
+      {toast && <Toast message={toast.message} type={toast.type} onDismiss={dismissToast} />}
 
       {/* T2b: INCIDENT MODAL */}
       {incidentTrip && (
@@ -396,16 +435,23 @@ export default function MonitorDashboard() {
           </div>
         </nav>
 
-        <div className="p-4 border-t border-slate-800">
+        <div className="p-4 border-t border-slate-800 space-y-2">
           <div className="flex items-center justify-center md:justify-start gap-3">
             <div className="w-10 h-10 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center shrink-0">
               <User className="w-5 h-5 text-slate-400" />
             </div>
             <div className="hidden md:block overflow-hidden">
               <p className="text-sm font-bold text-white truncate">Centro de Despacho</p>
-              <p className="text-xs text-slate-500 truncate">Turno Matutino</p>
+              <p className="text-xs text-slate-500 truncate">{currentTime} hrs</p>
             </div>
           </div>
+          <button
+            onClick={handleLogout}
+            className="w-full flex items-center justify-center md:justify-start gap-2 px-3 py-2 rounded-xl text-slate-400 hover:text-red-400 hover:bg-red-900/20 transition-all text-sm font-medium"
+          >
+            <LogOut className="w-4 h-4 shrink-0" />
+            <span className="hidden md:block">Cerrar sesión</span>
+          </button>
         </div>
       </aside>
 
@@ -425,7 +471,6 @@ export default function MonitorDashboard() {
           </div>
           <h2 className="sm:hidden font-bold text-slate-800">Tablero C4</h2>
           <div className="flex items-center gap-3">
-            {/* T2c: Fleet view button */}
             <button
               onClick={() => setShowFleetView(true)}
               className={`hidden sm:flex items-center gap-2 text-sm font-semibold px-4 py-2 rounded-full transition-colors border ${
@@ -447,9 +492,6 @@ export default function MonitorDashboard() {
                 <LayoutDashboard className="w-4 h-4" /> Admin
               </Link>
             )}
-            <button className="p-2 text-slate-400 hover:text-purple-600 transition-colors">
-              <Bell className="w-5 h-5" />
-            </button>
           </div>
         </header>
 
@@ -457,6 +499,7 @@ export default function MonitorDashboard() {
         <div className="flex-1 overflow-x-auto overflow-y-hidden p-6">
           <div className="flex gap-6 h-full min-w-[800px]">
 
+            {/* Asignación Pendiente */}
             <div className="flex-1 flex flex-col bg-slate-100/50 rounded-2xl border border-slate-200 p-4">
               <div className="flex items-center justify-between mb-4 px-2">
                 <h3 className="font-bold text-slate-800 flex items-center gap-2">
@@ -469,10 +512,16 @@ export default function MonitorDashboard() {
                   <div className="animate-pulse space-y-3">
                     {[1, 2].map(i => <div key={i} className="bg-white rounded-xl h-24 border border-slate-200" />)}
                   </div>
+                ) : pendientes.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center h-32 text-slate-300 gap-2">
+                    <Truck className="w-8 h-8" />
+                    <p className="text-xs font-medium">Sin viajes pendientes</p>
+                  </div>
                 ) : pendientes.map(t => <TripCard key={t.id} trip={t} />)}
               </div>
             </div>
 
+            {/* En Tránsito */}
             <div className="flex-1 flex flex-col bg-purple-50/30 rounded-2xl border border-purple-100 p-4">
               <div className="flex items-center justify-between mb-4 px-2">
                 <h3 className="font-bold text-purple-900 flex items-center gap-2">
@@ -485,12 +534,18 @@ export default function MonitorDashboard() {
                   <div className="animate-pulse space-y-3">
                     {[1].map(i => <div key={i} className="bg-white rounded-xl h-24 border border-purple-100" />)}
                   </div>
+                ) : enTransito.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center h-32 text-purple-200 gap-2">
+                    <Truck className="w-8 h-8" />
+                    <p className="text-xs font-medium text-purple-300">Sin unidades en tránsito</p>
+                  </div>
                 ) : enTransito.map(t => (
                   <TripCard key={t.id} trip={t} onReportIncident={trip => setIncidentTrip(trip)} />
                 ))}
               </div>
             </div>
 
+            {/* Entregados */}
             <div className="flex-1 flex flex-col bg-teal-50/30 rounded-2xl border border-teal-100 p-4">
               <div className="flex items-center justify-between mb-4 px-2">
                 <h3 className="font-bold text-teal-900 flex items-center gap-2">
@@ -499,7 +554,12 @@ export default function MonitorDashboard() {
                 <span className="bg-teal-200 text-teal-800 text-xs font-bold px-2 py-0.5 rounded-full">{entregados.length}</span>
               </div>
               <div className="flex-1 overflow-y-auto space-y-4 pr-1 custom-scrollbar">
-                {isLoadingTrips ? null : entregados.map(t => <TripCard key={t.id} trip={t} />)}
+                {isLoadingTrips ? null : entregados.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center h-32 text-teal-200 gap-2">
+                    <CheckCircle2 className="w-8 h-8" />
+                    <p className="text-xs font-medium text-teal-300">Sin entregas aún</p>
+                  </div>
+                ) : entregados.map(t => <TripCard key={t.id} trip={t} />)}
               </div>
             </div>
 
@@ -535,7 +595,7 @@ export default function MonitorDashboard() {
                       <label className="block text-sm font-medium text-slate-700 mb-1">Estatus Actual</label>
                       <select
                         value={newEstatus}
-                        onChange={e => setNewEstatus(e.target.value)}
+                        onChange={e => { setNewEstatus(e.target.value); setShowEntregadoConfirm(false); }}
                         className="w-full bg-white border border-slate-300 rounded-lg px-3 py-2 text-sm text-slate-900 focus:ring-2 focus:ring-purple-500 focus:border-purple-500 outline-none transition-all"
                       >
                         {TRIP_STATUSES.map(s => <option key={s} value={s}>{s}</option>)}
@@ -546,7 +606,7 @@ export default function MonitorDashboard() {
                       <div className="relative">
                         <Clock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                         <input
-                          type="text"
+                          type="datetime-local"
                           value={newEta}
                           onChange={e => setNewEta(e.target.value)}
                           className="w-full pl-9 pr-3 py-2 bg-white border border-slate-300 rounded-lg text-sm text-slate-900 focus:ring-2 focus:ring-purple-500 focus:border-purple-500 outline-none transition-all"
@@ -620,7 +680,7 @@ export default function MonitorDashboard() {
                   </div>
                 </section>
 
-                {/* Datos de Facturación — obligatorios para marcar Entregado */}
+                {/* Datos de Facturación */}
                 <section>
                   <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-4 flex items-center gap-2">
                     <FileText className="w-4 h-4 text-amber-500" /> Datos de Facturación
@@ -679,7 +739,7 @@ export default function MonitorDashboard() {
                   )}
                 </section>
 
-                {/* Control de Salida — with T2a checklist gate */}
+                {/* Control de Salida */}
                 <section>
                   <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-4 flex items-center gap-2">
                     <Rocket className="w-4 h-4 text-teal-500" /> Control de Salida
@@ -691,7 +751,6 @@ export default function MonitorDashboard() {
                     </div>
                   ) : (
                     <div className="space-y-4">
-                      {/* GPS URL input */}
                       <div>
                         <label className="block text-sm font-medium text-slate-700 mb-1">
                           URL de Rastreo (Cuenta Espejo GPS)
@@ -715,7 +774,6 @@ export default function MonitorDashboard() {
                         )}
                       </div>
 
-                      {/* T2a: Dispatch checklist */}
                       <div className="bg-slate-50 rounded-xl border border-slate-200 p-4">
                         <div className="flex items-center gap-2 mb-3">
                           <ClipboardCheck className="w-4 h-4 text-slate-500" />
@@ -817,23 +875,55 @@ export default function MonitorDashboard() {
               </div>
 
               {/* Footer */}
-              <div className="p-6 border-t border-slate-200 bg-white shrink-0 space-y-2">
-                {saveError && (
-                  <p className="text-red-500 text-xs flex items-center gap-1.5">
-                    <AlertCircle className="w-3.5 h-3.5" /> {saveError}
-                  </p>
+              <div className="p-6 border-t border-slate-200 bg-white shrink-0 space-y-3">
+                {showEntregadoConfirm && (
+                  <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-3">
+                    <div className="flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                      <p className="text-sm font-bold text-amber-900">Confirmar Entrega — Acción Irreversible</p>
+                    </div>
+                    <div className="text-xs text-amber-800 space-y-1">
+                      <p><span className="font-semibold">Viaje:</span> {selectedTrip.id} · {selectedTrip.origen} → {selectedTrip.destino}</p>
+                      <p><span className="font-semibold">Tarifa:</span> ${newTarifaCotizada.toLocaleString('es-MX')} MXN</p>
+                      <p><span className="font-semibold">Costo:</span> ${newCostoTransporte.toLocaleString('es-MX')} MXN</p>
+                      <p className={`font-bold ${newTarifaCotizada - newCostoTransporte >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>
+                        Utilidad MORF: ${(newTarifaCotizada - newCostoTransporte).toLocaleString('es-MX')} MXN
+                      </p>
+                    </div>
+                    <div className="flex gap-2 pt-1">
+                      <button
+                        onClick={() => setShowEntregadoConfirm(false)}
+                        className="flex-1 py-2 px-3 rounded-lg border border-slate-200 text-slate-600 text-sm font-semibold hover:bg-slate-50 transition-colors"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        onClick={handleSaveChanges}
+                        disabled={isSaving}
+                        className="flex-1 py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-sm font-semibold transition-colors flex items-center justify-center gap-1.5"
+                      >
+                        {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                        Confirmar Entrega
+                      </button>
+                    </div>
+                  </div>
                 )}
-                <button
-                  onClick={handleSaveChanges}
-                  disabled={isSaving}
-                  className="w-full bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white font-semibold py-3 px-4 rounded-xl transition-colors shadow-md shadow-purple-500/20 flex items-center justify-center gap-2"
-                >
-                  {isSaving ? (
-                    <><Loader2 className="w-5 h-5 animate-spin" /> Guardando...</>
-                  ) : (
-                    <><CheckCircle2 className="w-5 h-5" /> Guardar Cambios</>
-                  )}
-                </button>
+
+                {!showEntregadoConfirm && (
+                  <button
+                    onClick={handleSaveChanges}
+                    disabled={isSaving}
+                    className="w-full bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white font-semibold py-3 px-4 rounded-xl transition-colors shadow-md shadow-purple-500/20 flex items-center justify-center gap-2"
+                  >
+                    {isSaving ? (
+                      <><Loader2 className="w-5 h-5 animate-spin" /> Guardando...</>
+                    ) : newEstatus === 'Entregado' ? (
+                      <><CheckCircle2 className="w-5 h-5" /> Marcar como Entregado</>
+                    ) : (
+                      <><CheckCircle2 className="w-5 h-5" /> Guardar Cambios</>
+                    )}
+                  </button>
+                )}
               </div>
             </>
           )}
