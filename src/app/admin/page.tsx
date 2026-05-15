@@ -312,7 +312,7 @@ export default function AdminPage() {
             <p className="text-slate-600">Pipeline de Ventas B2B, Viajes Activos y Directorio de Clientes.</p>
           </div>
           <Link href="/monitor" className="bg-slate-900 text-white px-5 py-2.5 rounded-full font-semibold hover:bg-black transition-colors shadow-sm text-sm shrink-0 flex items-center gap-2">
-            <LayoutDashboard className="w-4 h-4" /> Consola C4
+            <LayoutDashboard className="w-4 h-4" /> Centro de Despacho
           </Link>
         </div>
 

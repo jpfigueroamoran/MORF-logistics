@@ -7,7 +7,8 @@ import { Resend } from 'resend';
 // ═══════════════════════════════════════════
 // TYPES & INTERFACES
 // ═══════════════════════════════════════════
-export type UserRole = 'cliente' | 'monitor' | 'admin';
+import { PRIMARY_CARRIER_ID, type UserRole } from '@/lib/tripConstants';
+export type { UserRole };
 
 // ── Lead desde Firestore (pipeline B2B) ──────────────────────────────────────
 export interface LeadProspecto {
@@ -90,7 +91,7 @@ export async function getViajesActivos(userId: string, role: UserRole): Promise<
     const viajesRef = db.collection('viajes');
     let snapshot;
 
-    if (role === 'admin' || role === 'monitor') {
+    if (role === 'admin' || role === 'administrativo') {
       snapshot = await viajesRef.where('estatus', '!=', 'Entregado').get();
     } else {
       snapshot = await viajesRef.where('clienteId', '==', userId).get();
@@ -138,7 +139,7 @@ export async function getAllViajesOperaciones(): Promise<{ success: boolean; dat
   const cookieStore = await cookies();
   const role = cookieStore.get('user_role')?.value as UserRole | undefined;
 
-  if (role !== 'admin' && role !== 'monitor') {
+  if (role !== 'admin' && role !== 'administrativo') {
     return { success: false, error: 'No autorizado' };
   }
 
@@ -161,7 +162,7 @@ export async function updateViajeStatus(
   progreso?: number,
   alerta?: string | null
 ): Promise<{ success: boolean; error?: string }> {
-  if (role !== 'admin' && role !== 'monitor') {
+  if (role !== 'admin' && role !== 'administrativo') {
     return { success: false, error: 'No tienes permisos para realizar esta acción' };
   }
 
@@ -208,7 +209,7 @@ export async function startTrip(
   trackingUrl: string,
   role: UserRole
 ): Promise<{ success: boolean; error?: string }> {
-  if (role !== 'admin' && role !== 'monitor') {
+  if (role !== 'admin' && role !== 'administrativo') {
     return { success: false, error: 'No tienes permisos para realizar esta acción' };
   }
 
@@ -219,6 +220,7 @@ export async function startTrip(
     await viajeRef.update({
       estatus: 'En Tránsito',
       cuentaEspejoUrl: trackingUrl,
+      carrierId: PRIMARY_CARRIER_ID,
       fechaSalidaReal: admin.firestore.FieldValue.serverTimestamp(),
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
     });
@@ -446,7 +448,7 @@ export async function attachDocumentos(
   cuentaEspejoUrl: string,
   role: UserRole
 ): Promise<{ success: boolean; error?: string }> {
-  if (role !== 'admin' && role !== 'monitor') {
+  if (role !== 'admin' && role !== 'administrativo') {
     return { success: false, error: 'No tienes permisos para realizar esta acción' };
   }
 
@@ -475,24 +477,24 @@ export async function addNotaViaje(
   const uid = cookieStore.get('user_uid')?.value;
   const role = cookieStore.get('user_role')?.value as UserRole | undefined;
 
-  if (!uid || (role !== 'admin' && role !== 'monitor')) {
+  if (!uid || (role !== 'admin' && role !== 'administrativo')) {
     return { success: false, error: 'No autorizado' };
   }
 
   try {
-    let autor = role === 'admin' ? 'Admin' : 'Monitor C4';
+    let autor = role === 'admin' ? 'Admin' : 'Administrativo';
     try {
       const userDoc = await db.collection('usuarios').doc(uid).get();
       if (userDoc.exists) autor = userDoc.data()?.nombre ?? autor;
     } catch { /* fallback al rol */ }
 
     const ref = await db.collection('viajes').doc(viajeId).collection('bitacora').add({
-      texto,
+      texto: `[${autor}]: ${texto}`,
       autor,
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
     });
 
-    const nota: Nota = { id: ref.id, texto, autor, createdAt: new Date().toISOString() };
+    const nota: Nota = { id: ref.id, texto: `[${autor}]: ${texto}`, autor, createdAt: new Date().toISOString() };
     return { success: true, nota };
   } catch (error: any) {
     console.error('❌ Error addNotaViaje:', error);
@@ -505,7 +507,7 @@ export async function getNotasViaje(
 ): Promise<{ success: boolean; data?: Nota[]; error?: string }> {
   const cookieStore = await cookies();
   const role = cookieStore.get('user_role')?.value as UserRole | undefined;
-  if (role !== 'admin' && role !== 'monitor') {
+  if (role !== 'admin' && role !== 'administrativo') {
     return { success: false, error: 'No autorizado' };
   }
 
@@ -539,13 +541,13 @@ export async function reportarIncidente(
 ): Promise<{ success: boolean; error?: string }> {
   const cookieStore = await cookies();
   const role = cookieStore.get('user_role')?.value as UserRole | undefined;
-  if (role !== 'admin' && role !== 'monitor') {
+  if (role !== 'admin' && role !== 'administrativo') {
     return { success: false, error: 'No autorizado' };
   }
 
   try {
     const uid = cookieStore.get('user_uid')?.value;
-    let autor = role === 'admin' ? 'Admin' : 'Monitor C4';
+    let autor = role === 'admin' ? 'Admin' : 'Administrativo';
     if (uid) {
       try {
         const userDoc = await db.collection('usuarios').doc(uid).get();
@@ -557,7 +559,7 @@ export async function reportarIncidente(
     
     await Promise.all([
       viajeRef.collection('bitacora').add({
-        texto: `🚨 INCIDENTE: ${texto}`,
+        texto: `🚨 INCIDENTE [${autor}]: ${texto}`,
         autor,
         createdAt: admin.firestore.FieldValue.serverTimestamp(),
       }),

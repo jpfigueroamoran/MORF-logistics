@@ -25,7 +25,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
           const userData = userDocSnap.data();
           if (userData.role === 'admin') {
             setIsAuthorized(true);
-          } else if (userData.role === 'monitor') {
+          } else if (userData.role === 'administrativo') {
             router.push('/monitor');
           } else {
             router.push('/dashboard');

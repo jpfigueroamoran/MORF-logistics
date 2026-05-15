@@ -24,7 +24,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             const userData = userDocSnap.data();
             if (userData.role === 'admin') {
               router.push('/admin');
-            } else if (userData.role === 'monitor') {
+            } else if (userData.role === 'administrativo') {
               router.push('/monitor');
             } else {
               setUserName(userData.nombre || 'Cliente');

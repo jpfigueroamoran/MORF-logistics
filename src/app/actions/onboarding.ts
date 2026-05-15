@@ -1,7 +1,7 @@
 "use server";
 
 import { admin, db } from '@/lib/firebaseAdmin';
-import { TRIP_STATUSES } from '@/lib/tripConstants';
+import { TRIP_STATUSES, PRIMARY_CARRIER_ID } from '@/lib/tripConstants';
 import { Resend } from 'resend';
 import crypto from 'crypto';
 
@@ -89,6 +89,7 @@ export async function provisionNewClient(leadData: LeadOnboardingData): Promise<
       estatus: TRIP_STATUSES[0],
       progreso: 0,
       eta: 'Por confirmar',
+      carrierId: PRIMARY_CARRIER_ID,
       createdAt: admin.firestore.FieldValue.serverTimestamp()
     };
 

@@ -128,7 +128,7 @@ export default function MonitorDashboard() {
     setSaveError(null);
 
     const statusResult = await updateViajeStatus(
-      selectedTrip.id, newEstatus, newEta, 'monitor',
+      selectedTrip.id, newEstatus, newEta, 'administrativo',
       newProgreso, newAlerta.trim() || null
     );
     if (!statusResult.success) {
@@ -140,7 +140,7 @@ export default function MonitorDashboard() {
     const gpsChanged = newGpsDoc !== (selectedTrip.cuentaEspejoUrl ?? '');
     const cpChanged = newCartaPorteUrl !== (selectedTrip.cartaPorteUrl ?? '');
     if (gpsChanged || cpChanged) {
-      const docsResult = await attachDocumentos(selectedTrip.id, newCartaPorteUrl, newGpsDoc, 'monitor');
+      const docsResult = await attachDocumentos(selectedTrip.id, newCartaPorteUrl, newGpsDoc, 'administrativo');
       if (!docsResult.success) {
         setSaveError(docsResult.error ?? 'Error al guardar documentos');
         setIsSaving(false);
@@ -174,7 +174,7 @@ export default function MonitorDashboard() {
     try { new URL(gpsUrl); } catch { setGpsUrlError('URL inválida. Incluye https://'); return; }
     setGpsUrlError(null);
     setIsStartingTrip(true);
-    const result = await startTrip(selectedTrip.id, gpsUrl, 'monitor');
+    const result = await startTrip(selectedTrip.id, gpsUrl, 'administrativo');
     if (result.success) {
       setTripStarted(true);
       setNewEstatus('En Tránsito');
@@ -207,16 +207,43 @@ export default function MonitorDashboard() {
     setIsReportingIncident(false);
   };
 
-  const TripCard = ({ trip, onReportIncident }: { trip: Viaje; onReportIncident?: (t: Viaje) => void }) => (
+  const TripCard = ({ trip, onReportIncident }: { trip: Viaje; onReportIncident?: (t: Viaje) => void }) => {
+    let semaforoColor = 'bg-slate-100 text-slate-500 border-slate-200';
+    let semaforoText = '';
+    
+    if (trip.datosCartaPorte?.fechaVencimientoDiasLibres) {
+      const vencimiento = new Date(trip.datosCartaPorte.fechaVencimientoDiasLibres).getTime();
+      const diffDias = Math.ceil((vencimiento - Date.now()) / (1000 * 60 * 60 * 24));
+      
+      if (diffDias <= 2) {
+        semaforoColor = 'bg-red-50 text-red-700 border-red-200 animate-pulse';
+        semaforoText = diffDias < 0 ? `Vencido (${Math.abs(diffDias)}d)` : `${diffDias}d Libres`;
+      } else if (diffDias <= 5) {
+        semaforoColor = 'bg-amber-50 text-amber-700 border-amber-200';
+        semaforoText = `${diffDias}d Libres`;
+      } else {
+        semaforoColor = 'bg-green-50 text-green-700 border-green-200';
+        semaforoText = `${diffDias}d Libres`;
+      }
+    }
+
+    return (
     <div
       onClick={() => handleSelectTrip(trip)}
       className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm hover:shadow-md hover:border-purple-300 transition-all cursor-pointer group"
     >
       <div className="flex justify-between items-start mb-3">
         <span className="text-xs font-bold font-mono text-slate-700 bg-slate-100 px-2 py-1 rounded-md">{trip.id}</span>
-        <span className={`text-[10px] font-bold px-2 py-1 rounded-full border ${trip.tipo === 'Full' ? 'bg-purple-50 text-purple-700 border-purple-200' : 'bg-teal-50 text-teal-700 border-teal-200'}`}>
-          {trip.tipo === 'Full' ? '🚛 FULL' : '🚚 SENC'}
-        </span>
+        <div className="flex gap-2">
+          {semaforoText && (
+            <span className={`text-[10px] font-bold px-2 py-1 rounded-full border ${semaforoColor}`} title="Días libres restantes en puerto">
+              ⏳ {semaforoText}
+            </span>
+          )}
+          <span className={`text-[10px] font-bold px-2 py-1 rounded-full border ${trip.tipo === 'Full' ? 'bg-purple-50 text-purple-700 border-purple-200' : 'bg-teal-50 text-teal-700 border-teal-200'}`}>
+            {trip.tipo === 'Full' ? '🚛 FULL' : '🚚 SENC'}
+          </span>
+        </div>
       </div>
       <h3 className="font-bold text-slate-900 text-sm mb-1">{trip.empresa || trip.clienteId}</h3>
       <div className="flex items-center gap-1.5 text-xs text-slate-500 mb-3">
@@ -248,7 +275,8 @@ export default function MonitorDashboard() {
         </div>
       </div>
     </div>
-  );
+    );
+  };
 
   return (
     <div className="flex h-screen bg-slate-50 font-sans overflow-hidden">
@@ -360,7 +388,7 @@ export default function MonitorDashboard() {
               <User className="w-5 h-5 text-slate-400" />
             </div>
             <div className="hidden md:block overflow-hidden">
-              <p className="text-sm font-bold text-white truncate">Monitor C4</p>
+              <p className="text-sm font-bold text-white truncate">Centro de Despacho</p>
               <p className="text-xs text-slate-500 truncate">Turno Matutino</p>
             </div>
           </div>

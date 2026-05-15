@@ -23,7 +23,7 @@ export default function MonitorLayout({ children }: { children: React.ReactNode 
 
         if (userDocSnap.exists()) {
           const userData = userDocSnap.data();
-          if (userData.role === 'monitor') {
+          if (userData.role === 'administrativo') {
             setIsAuthorized(true);
           } else if (userData.role === 'admin') {
             setIsAuthorized(true); // Admins might want to view the monitor as well

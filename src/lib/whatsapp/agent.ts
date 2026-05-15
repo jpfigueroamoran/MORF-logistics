@@ -398,7 +398,7 @@ function startFirestoreListener(waClient: Client): void {
       if (newAlerta && newAlerta !== prev.alerta) {
         const phone = await getClientPhoneForTrip(clienteId);
         if (phone) {
-          const msg = `🚨 MORF Alert: Se ha reportado una novedad en tu viaje ${doc.id}. Detalle: ${newAlerta}. Tu monitor asignado ya está atendiendo la situación.`;
+          const msg = `🚨 MORF Alert: Se ha reportado una novedad en tu viaje ${doc.id}. Detalle: ${newAlerta}. Tu equipo operativo ya está atendiendo la situación.`;
           await sendProactiveMessage(normalizePhoneToWA(phone), msg, waClient);
         }
       }
