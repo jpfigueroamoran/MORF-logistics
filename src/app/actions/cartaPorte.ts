@@ -2,6 +2,7 @@
 
 import { admin, db } from '@/lib/firebaseAdmin';
 import { cookies } from 'next/headers';
+import { notifyAdmins } from '@/app/actions/notifications';
 
 export interface CartaPorteData {
   origen: {
@@ -24,6 +25,11 @@ export interface CartaPorteData {
   facturaFileName?: string;
   maniobrasUrl?: string;
   maniobrasFileName?: string;
+  /** Fecha y hora de la cita en terminal (datetime-local string) */
+  fechaHoraCita?: string;
+  /** PDF/imagen del comprobante de cita de terminal */
+  comprobanteCitaUrl?: string;
+  comprobanteFileName?: string;
 }
 
 export async function submitCartaPorteData(
@@ -45,18 +51,30 @@ export async function submitCartaPorteData(
       return { success: false, error: 'Viaje no encontrado' };
     }
 
-    const clienteId = viajeDoc.data()?.clienteId;
+    const viajeData = viajeDoc.data()!;
+    const clienteId = viajeData?.clienteId;
     if (clienteId !== uid) {
       return { success: false, error: 'No tienes permisos sobre este viaje' };
     }
 
+    // Si incluye cita terminal → Cita Registrada; solo docs → Documentación Recibida
+    const nuevoEstatus = data.fechaHoraCita ? 'Cita Registrada' : 'Documentación Recibida';
+
     await viajeRef.update({
       datosCartaPorte: data,
-      estatus: 'Documentación Recibida',
+      estatus: nuevoEstatus,
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
     });
 
-    console.log(`✅ Instrucciones de Carta Porte guardadas para viaje: ${viajeId}`);
+    // Notificar a todos los admins/administrativos
+    const empresa = viajeData.empresa ?? clienteId;
+    const mensaje = data.fechaHoraCita
+      ? `${empresa} registró cita de terminal para el viaje ${viajeId}`
+      : `${empresa} subió documentación para el viaje ${viajeId}`;
+
+    await notifyAdmins({ mensaje, tipo: 'info', viajeId });
+
+    console.log(`✅ CartaPorte [${nuevoEstatus}] guardado para viaje: ${viajeId}`);
     return { success: true };
   } catch (error: any) {
     console.error('❌ Error submitCartaPorteData:', error);

@@ -5,12 +5,12 @@ import {
   PackageCheck, MapPin, Navigation, FileText, Download, CheckCircle2,
   AlertCircle, BarChart3, Truck, Building,
   Settings, X, PiggyBank, Map, Satellite,
-  Users, Copy, Check, Link as LinkIcon, Loader2, Activity, CalendarCheck, ThumbsUp, Clock,
+  Users, Copy, Check, Link as LinkIcon, Loader2, Activity, CalendarCheck,
 } from 'lucide-react';
 import TrackingView from '@/components/TrackingView';
 import CartaPorteForm from '@/components/CartaPorteForm';
 import { Toast, useToast } from '@/components/Toast';
-import { getMyViajes, aceptarViaje, type Viaje } from '@/app/actions/operations';
+import { getMyViajes, type Viaje } from '@/app/actions/operations';
 import {
   createInvitacion, getInvitacionActiva, revokeInvitacion,
   type DuracionHoras, type InvitacionData,
@@ -154,7 +154,7 @@ export default function DashboardPage() {
   // Valores derivados
   const historialViajes = trips.filter(t => t.estatus === 'Entregado');
   const activeTrips = trips.filter(t => t.estatus !== 'Entregado' && t.estatus !== 'Cancelado');
-  const enTransitoCount = trips.filter(t => t.estatus === 'En Tránsito').length;
+  const enTransitoCount = trips.filter(t => t.estatus === 'Iniciando Ruta').length;
   const { total: ahorroTotal, detalles } = calcularAhorros(trips, costoPorDia);
 
   const handleOpenInvModal = (viajeId: string, contenedor: string) => {
@@ -204,23 +204,13 @@ export default function DashboardPage() {
     return h > 0 ? `${h}h ${m}m restantes` : `${m}m restantes`;
   };
 
-  const [aceptandoViaje, setAceptandoViaje] = useState<string | null>(null);
-
-  const handleAceptarViaje = async (viajeId: string) => {
-    setAceptandoViaje(viajeId);
-    const result = await aceptarViaje(viajeId);
-    setAceptandoViaje(null);
-    if (result.success) {
-      setTrips(prev => prev.map(t => t.id === viajeId ? { ...t, estatus: 'Pendiente de Documentación', aceptadoPorCliente: true } : t));
-      showToast('Viaje aceptado. Ahora sube tu documentación.');
-    } else {
-      showToast(result.error || 'Error al aceptar el viaje.', 'error');
-    }
-  };
-
   const handleCartaPorteSuccess = (tripId: string) => {
-    setTrips(prev => prev.map(t => t.id === tripId ? { ...t, estatus: 'Documentación Recibida', datosCartaPorte: true } : t));
-    showToast('Instrucciones de embarque enviadas correctamente.');
+    setTrips(prev => prev.map(t =>
+      t.id === tripId
+        ? { ...t, estatus: t.datosCartaPorte?.fechaHoraCita ? 'Cita Registrada' : 'Documentación Recibida', datosCartaPorte: { ...t.datosCartaPorte, _submitted: true } }
+        : t
+    ));
+    showToast('Instrucciones de embarque enviadas. MORF Logistics ha sido notificado.', 'success');
   };
 
   const handleGuardarCosto = () => {
@@ -521,19 +511,13 @@ export default function DashboardPage() {
               ) : null}
 
               {activeTrips.map((trip) => {
-                const isPendienteAceptacion = trip.estatus === 'Pendiente de Aceptación';
-                const isPendienteDocumentacion = trip.estatus === 'Pendiente de Documentación';
-                const isCitaAsignada = trip.estatus === 'Cita Asignada';
-                const needsCartaPorte = isPendienteDocumentacion && !trip.datosCartaPorte;
+                const needsCartaPorte = !trip.datosCartaPorte;
+                const isCitaRegistrada = trip.estatus === 'Cita Registrada';
                 const diasLibres = diasLibresRestantes(trip);
                 const urgency = getUrgencyColor(trip);
 
                 return (
-                  <div key={trip.id} className={`rounded-2xl overflow-hidden shadow-sm transition-all group ${
-                    isPendienteAceptacion ? 'bg-white border-2 border-purple-300 hover:shadow-md' :
-                    urgency ? urgency.border :
-                    'bg-white border border-slate-200 hover:shadow-md'
-                  }`}>
+                  <div key={trip.id} className={`rounded-2xl overflow-hidden shadow-sm transition-all group ${urgency ? urgency.border : 'bg-white border border-slate-200 hover:shadow-md'}`}>
                     <div className="p-6">
                       <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4 mb-6">
                         <div>
@@ -543,9 +527,9 @@ export default function DashboardPage() {
                               <Truck className="w-3 h-3" />
                               {trip.tipo === 'Full' ? 'FULL' : 'SENCILLO'}
                             </span>
-                            {isPendienteAceptacion && (
-                              <span className="text-xs font-bold px-3 py-1 rounded-full bg-purple-100 text-purple-700 flex items-center gap-1">
-                                <Clock className="w-3 h-3" /> Pendiente tu aceptación
+                            {isCitaRegistrada && (
+                              <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-teal-100 text-teal-700 flex items-center gap-1">
+                                <CalendarCheck className="w-3 h-3" /> Cita Registrada
                               </span>
                             )}
                           </div>
@@ -557,71 +541,12 @@ export default function DashboardPage() {
                         </div>
                       </div>
 
-                      {/* ESTADO: Pendiente de Aceptación */}
-                      {isPendienteAceptacion && (
-                        <div className="border-t border-slate-100 pt-6">
-                          <div className="bg-purple-50 border border-purple-200 rounded-2xl p-6 text-center space-y-4">
-                            <ThumbsUp className="w-10 h-10 text-purple-400 mx-auto" />
-                            <div>
-                              <h4 className="font-bold text-slate-900 text-lg">MORF Logistics ha creado un embarque para ti</h4>
-                              <p className="text-slate-500 text-sm mt-1">{trip.origen} → {trip.destino}</p>
-                            </div>
-                            <p className="text-sm text-slate-600">Al aceptar, podrás subir tu documentación (factura comercial y maniobras) y proporcionar los datos para tu Carta Porte.</p>
-                            <button
-                              onClick={() => handleAceptarViaje(trip.id)}
-                              disabled={aceptandoViaje === trip.id}
-                              className="bg-[#7C3AED] hover:bg-[#6D28D9] disabled:bg-slate-300 text-white font-bold py-3 px-8 rounded-xl transition-colors flex items-center gap-2 mx-auto"
-                            >
-                              {aceptandoViaje === trip.id
-                                ? <><Loader2 className="w-4 h-4 animate-spin" /> Procesando...</>
-                                : <><CheckCircle2 className="w-4 h-4" /> Aceptar Embarque</>
-                              }
-                            </button>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* ESTADO: Pendiente de Documentación */}
-                      {needsCartaPorte && (
+                      {/* Documentación pendiente — show CartaPorteForm */}
+                      {needsCartaPorte ? (
                         <div className="mt-6 border-t border-slate-100 pt-6">
                           <CartaPorteForm viajeId={trip.id} onSuccess={() => handleCartaPorteSuccess(trip.id)} />
                         </div>
-                      )}
-
-                      {/* ESTADO: Cita Asignada */}
-                      {isCitaAsignada && trip.citaTerminal && !needsCartaPorte && (
-                        <div className="border-t border-slate-100 pt-5 mt-2">
-                          <div className="bg-teal-50 border border-teal-200 rounded-2xl p-5 space-y-3">
-                            <div className="flex items-center gap-2">
-                              <CalendarCheck className="w-5 h-5 text-teal-600" />
-                              <h4 className="font-bold text-teal-900">Cita de Retiro en Terminal Asignada</h4>
-                            </div>
-                            <div className="grid grid-cols-2 gap-3 text-sm">
-                              <div>
-                                <p className="text-teal-600 text-xs font-semibold uppercase tracking-wider">Fecha</p>
-                                <p className="font-bold text-slate-900">{trip.citaTerminal.fecha}</p>
-                              </div>
-                              <div>
-                                <p className="text-teal-600 text-xs font-semibold uppercase tracking-wider">Hora</p>
-                                <p className="font-bold text-slate-900">{trip.citaTerminal.hora}</p>
-                              </div>
-                              <div className="col-span-2">
-                                <p className="text-teal-600 text-xs font-semibold uppercase tracking-wider">Dirección / Terminal</p>
-                                <p className="font-semibold text-slate-900">{trip.citaTerminal.direccion}</p>
-                              </div>
-                              {trip.citaTerminal.notas && (
-                                <div className="col-span-2">
-                                  <p className="text-teal-600 text-xs font-semibold uppercase tracking-wider">Notas</p>
-                                  <p className="text-slate-700">{trip.citaTerminal.notas}</p>
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* ESTADO NORMAL: En Tránsito / Progreso */}
-                      {!isPendienteAceptacion && !needsCartaPorte && (
+                      ) : (
                         <>
                           <div className="relative mb-6">
                             <div className="flex justify-between text-sm font-medium text-slate-600 mb-2">
@@ -741,8 +666,8 @@ export default function DashboardPage() {
               ) : (
                 <div className="divide-y divide-slate-50">
                   {[
-                    { label: 'En Tránsito', count: enTransitoCount, dot: 'bg-purple-500 animate-pulse', text: 'text-purple-700 font-bold' },
-                    { label: 'En Asignación', count: activeTrips.filter(t => t.estatus !== 'En Tránsito').length, dot: 'bg-slate-400', text: 'text-slate-700 font-semibold' },
+                    { label: 'Iniciando Ruta', count: enTransitoCount, dot: 'bg-purple-500 animate-pulse', text: 'text-purple-700 font-bold' },
+                    { label: 'En Puerto / Pre-Despacho', count: activeTrips.filter(t => t.estatus !== 'Iniciando Ruta').length, dot: 'bg-slate-400', text: 'text-slate-700 font-semibold' },
                     { label: 'Entregados', count: historialViajes.length, dot: 'bg-emerald-500', text: 'text-emerald-700 font-semibold' },
                     { label: 'Total', count: trips.length, dot: 'bg-slate-700', text: 'text-slate-900 font-bold' },
                   ].map(item => (

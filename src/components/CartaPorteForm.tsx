@@ -6,7 +6,7 @@ import { storage } from '@/lib/firebase';
 import { submitCartaPorteData, type CartaPorteData } from '@/app/actions/cartaPorte';
 import {
   Loader2, FileCheck, Building, MapPin, Package, Calendar,
-  Paperclip, X, Upload, Truck, AlertCircle,
+  Paperclip, X, Upload, Truck, AlertCircle, CalendarClock,
 } from 'lucide-react';
 
 interface CartaPorteFormProps {
@@ -14,7 +14,11 @@ interface CartaPorteFormProps {
   onSuccess: () => void;
 }
 
-async function uploadFile(file: File, viajeId: string, type: 'factura' | 'maniobras'): Promise<string> {
+async function uploadFile(
+  file: File,
+  viajeId: string,
+  type: 'factura' | 'maniobras' | 'comprobante'
+): Promise<string> {
   const ext = file.name.split('.').pop() ?? 'bin';
   const path = `viajes/${viajeId}/${type}/${Date.now()}.${ext}`;
   const fileRef = storageRef(storage, path);
@@ -25,7 +29,7 @@ async function uploadFile(file: File, viajeId: string, type: 'factura' | 'maniob
 interface FilePickerProps {
   label: string;
   hint: string;
-  color: 'teal' | 'indigo';
+  color: 'teal' | 'indigo' | 'amber';
   accept: string;
   file: File | null;
   onSelect: (f: File | null) => void;
@@ -34,9 +38,12 @@ interface FilePickerProps {
 
 function FilePicker({ label, hint, color, accept, file, onSelect, uploading }: FilePickerProps) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const colors = color === 'teal'
-    ? { bg: 'bg-teal-50', border: 'border-teal-200', text: 'text-teal-800', hint: 'text-teal-700', dashed: 'border-teal-300 hover:border-teal-500 text-teal-700 hover:bg-teal-50', icon: 'text-teal-600', badge: 'border-teal-300' }
-    : { bg: 'bg-indigo-50', border: 'border-indigo-200', text: 'text-indigo-800', hint: 'text-indigo-700', dashed: 'border-indigo-300 hover:border-indigo-500 text-indigo-700 hover:bg-indigo-50', icon: 'text-indigo-600', badge: 'border-indigo-300' };
+  const colors =
+    color === 'teal'
+      ? { bg: 'bg-teal-50', border: 'border-teal-200', text: 'text-teal-800', hint: 'text-teal-700', dashed: 'border-teal-300 hover:border-teal-500 text-teal-700 hover:bg-teal-50', icon: 'text-teal-600', badge: 'border-teal-300' }
+      : color === 'indigo'
+      ? { bg: 'bg-indigo-50', border: 'border-indigo-200', text: 'text-indigo-800', hint: 'text-indigo-700', dashed: 'border-indigo-300 hover:border-indigo-500 text-indigo-700 hover:bg-indigo-50', icon: 'text-indigo-600', badge: 'border-indigo-300' }
+      : { bg: 'bg-amber-50', border: 'border-amber-200', text: 'text-amber-800', hint: 'text-amber-700', dashed: 'border-amber-300 hover:border-amber-500 text-amber-700 hover:bg-amber-50', icon: 'text-amber-600', badge: 'border-amber-300' };
 
   return (
     <div className={`p-5 ${colors.bg} rounded-xl border ${colors.border}`}>
@@ -84,10 +91,12 @@ export default function CartaPorteForm({ viajeId, onSuccess }: CartaPorteFormPro
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [uploadingFactura, setUploadingFactura] = useState(false);
   const [uploadingManiobras, setUploadingManiobras] = useState(false);
+  const [uploadingComprobante, setUploadingComprobante] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [facturaFile, setFacturaFile] = useState<File | null>(null);
   const [maniobrasFile, setManiobrasFile] = useState<File | null>(null);
+  const [comprobanteFile, setComprobanteFile] = useState<File | null>(null);
 
   const [origenRS, setOrigenRS] = useState('');
   const [origenRFC, setOrigenRFC] = useState('');
@@ -101,6 +110,7 @@ export default function CartaPorteForm({ viajeId, onSuccess }: CartaPorteFormPro
   const [peso, setPeso] = useState('');
   const [valor, setValor] = useState('');
   const [fechaVencimiento, setFechaVencimiento] = useState('');
+  const [fechaHoraCita, setFechaHoraCita] = useState('');
 
   const handleSubmit = async (e: { preventDefault(): void }) => {
     e.preventDefault();
@@ -109,6 +119,7 @@ export default function CartaPorteForm({ viajeId, onSuccess }: CartaPorteFormPro
 
     let facturaUrl: string | undefined;
     let maniobrasUrl: string | undefined;
+    let comprobanteCitaUrl: string | undefined;
 
     try {
       if (facturaFile) {
@@ -121,9 +132,15 @@ export default function CartaPorteForm({ viajeId, onSuccess }: CartaPorteFormPro
         maniobrasUrl = await uploadFile(maniobrasFile, viajeId, 'maniobras');
         setUploadingManiobras(false);
       }
-    } catch (err: any) {
+      if (comprobanteFile) {
+        setUploadingComprobante(true);
+        comprobanteCitaUrl = await uploadFile(comprobanteFile, viajeId, 'comprobante');
+        setUploadingComprobante(false);
+      }
+    } catch {
       setUploadingFactura(false);
       setUploadingManiobras(false);
+      setUploadingComprobante(false);
       setError('Error al subir archivos. Verifica tu conexión e intenta de nuevo.');
       setIsSubmitting(false);
       return;
@@ -142,6 +159,9 @@ export default function CartaPorteForm({ viajeId, onSuccess }: CartaPorteFormPro
       facturaFileName: facturaFile?.name,
       maniobrasUrl,
       maniobrasFileName: maniobrasFile?.name,
+      fechaHoraCita: fechaHoraCita || undefined,
+      comprobanteCitaUrl,
+      comprobanteFileName: comprobanteFile?.name,
     };
 
     const result = await submitCartaPorteData(viajeId, data);
@@ -154,7 +174,7 @@ export default function CartaPorteForm({ viajeId, onSuccess }: CartaPorteFormPro
     }
   };
 
-  const isUploading = uploadingFactura || uploadingManiobras;
+  const isUploading = uploadingFactura || uploadingManiobras || uploadingComprobante;
 
   return (
     <div className="bg-white rounded-2xl border border-purple-200 shadow-md overflow-hidden relative">
@@ -170,7 +190,7 @@ export default function CartaPorteForm({ viajeId, onSuccess }: CartaPorteFormPro
               Instrucciones de Embarque
             </h3>
             <p className="text-sm text-slate-500">
-              Proporciona los datos fiscales y documentos de tu carga para el complemento Carta Porte SAT.
+              Datos fiscales, documentos y cita de terminal para el complemento Carta Porte SAT.
             </p>
           </div>
         </div>
@@ -289,6 +309,37 @@ export default function CartaPorteForm({ viajeId, onSuccess }: CartaPorteFormPro
             />
           </div>
 
+          {/* CITA DE TERMINAL */}
+          <div className="p-5 bg-purple-50 rounded-xl border border-purple-200">
+            <h4 className="font-bold text-purple-800 flex items-center gap-2 mb-2">
+              <CalendarClock className="w-4 h-4" /> Cita de Retiro en Terminal
+              <span className="ml-auto text-[10px] font-bold bg-purple-100 text-purple-600 px-2 py-0.5 rounded-full uppercase tracking-wide">Agencia</span>
+            </h4>
+            <p className="text-xs text-purple-700 mb-4">
+              Si ya cuentas con la cita de terminal asignada por la naviera, regístrala aquí para que MORF coordine el despacho.
+            </p>
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-slate-600 uppercase tracking-wider">Fecha y Hora de Cita</label>
+                <input
+                  type="datetime-local"
+                  value={fechaHoraCita}
+                  onChange={e => setFechaHoraCita(e.target.value)}
+                  className="w-full px-4 py-2.5 rounded-lg border border-purple-300 bg-white outline-none focus:ring-2 focus:ring-purple-400 text-sm font-medium text-slate-700"
+                />
+              </div>
+              <FilePicker
+                label="Comprobante de Cita (PDF / Imagen)"
+                hint="Sube el documento oficial de la terminal con los datos de tu cita de retiro."
+                color="amber"
+                accept=".pdf,.jpg,.jpeg,.png"
+                file={comprobanteFile}
+                onSelect={setComprobanteFile}
+                uploading={uploadingComprobante}
+              />
+            </div>
+          </div>
+
           {/* DOCUMENTOS */}
           <div>
             <h4 className="font-bold text-slate-700 flex items-center gap-2 mb-3 text-sm uppercase tracking-wider">
@@ -306,7 +357,7 @@ export default function CartaPorteForm({ viajeId, onSuccess }: CartaPorteFormPro
               />
               <FilePicker
                 label="Maniobras de Retiro en Terminal"
-                hint="Instrucciones de la naviera o terminal para el retiro físico del contenedor: cita, pin, accesos y requisitos especiales."
+                hint="Instrucciones de la naviera o terminal para el retiro físico del contenedor: pin, accesos y requisitos especiales."
                 color="indigo"
                 accept=".pdf,.jpg,.png,.doc,.docx"
                 file={maniobrasFile}
@@ -315,7 +366,7 @@ export default function CartaPorteForm({ viajeId, onSuccess }: CartaPorteFormPro
               />
             </div>
             <p className="text-xs text-slate-400 mt-2 flex items-center gap-1">
-              <Truck className="w-3 h-3" /> El documento de maniobras es requerido por el operador para coordinar la cita en terminal antes de asignar la unidad.
+              <Truck className="w-3 h-3" /> El operador necesita el documento de maniobras para coordinar el ingreso a terminal.
             </p>
           </div>
 
@@ -329,7 +380,8 @@ export default function CartaPorteForm({ viajeId, onSuccess }: CartaPorteFormPro
                 <><Loader2 className="w-5 h-5 animate-spin" />
                   {isUploading ? 'Subiendo archivos...' : 'Procesando datos...'}</>
               ) : (
-                <><FileCheck className="w-5 h-5" /> Confirmar Instrucciones de Embarque</>
+                <><FileCheck className="w-5 h-5" />
+                  {fechaHoraCita ? 'Confirmar Instrucciones y Cita de Terminal' : 'Confirmar Instrucciones de Embarque'}</>
               )}
             </button>
           </div>

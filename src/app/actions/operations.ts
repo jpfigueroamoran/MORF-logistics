@@ -7,7 +7,8 @@ import { Resend } from 'resend';
 // ═══════════════════════════════════════════
 // TYPES & INTERFACES
 // ═══════════════════════════════════════════
-import { PRIMARY_CARRIER_ID } from '@/lib/tripConstants';
+import { PRIMARY_CARRIER_ID, HITO_STATUSES_NOTIFY_CLIENT } from '@/lib/tripConstants';
+import { sendNotification, notifyAdmins } from '@/app/actions/notifications';
 export type UserRole = 'admin' | 'administrativo' | 'cliente';
 
 // ── Lead desde Firestore (pipeline B2B) ──────────────────────────────────────
@@ -238,6 +239,28 @@ export async function updateViajeStatus(
     }
 
     await db.collection('viajes').doc(viajeId).update(update);
+
+    // Notificación in-app al cliente en hitos clave
+    if (HITO_STATUSES_NOTIFY_CLIENT.includes(nuevoEstatus as any)) {
+      try {
+        const viajeSnap = await db.collection('viajes').doc(viajeId).get();
+        const clienteId = viajeSnap.data()?.clienteId as string | undefined;
+        if (clienteId) {
+          const mensajes: Record<string, string> = {
+            'Cargado': `Tu contenedor ha sido cargado en terminal — viaje ${viajeId}`,
+            'Liberado': `Tu contenedor fue liberado por aduana — viaje ${viajeId}. ¡Inicia Ruta pronto!`,
+            'Iniciando Ruta': `Tu carga ya está en camino — viaje ${viajeId}`,
+            'Entregado': `Entrega confirmada para el viaje ${viajeId}. ¡Gracias!`,
+          };
+          await sendNotification(clienteId, {
+            mensaje: mensajes[nuevoEstatus] ?? `Tu viaje ${viajeId} avanzó a: ${nuevoEstatus}`,
+            tipo: nuevoEstatus === 'Entregado' ? 'exito' : 'info',
+            viajeId,
+          });
+        }
+      } catch { /* notificaciones no bloquean */ }
+    }
+
     return { success: true };
   } catch (error: any) {
     console.error('❌ Error updateViajeStatus:', error);
@@ -259,7 +282,7 @@ export async function startTrip(
     const viajeDoc = await viajeRef.get();
 
     await viajeRef.update({
-      estatus: 'En Tránsito',
+      estatus: 'Iniciando Ruta',
       cuentaEspejoUrl: trackingUrl,
       carrierId: PRIMARY_CARRIER_ID,
       fechaSalidaReal: admin.firestore.FieldValue.serverTimestamp(),
@@ -278,6 +301,15 @@ export async function startTrip(
       } catch {
         // no bloquear si falla el lookup
       }
+    }
+
+    // Notificación in-app al cliente
+    if (clienteId) {
+      await sendNotification(clienteId, {
+        mensaje: `Tu carga ya está en camino — viaje ${viajeId}`,
+        tipo: 'exito',
+        viajeId,
+      }).catch(() => {});
     }
 
     if (clienteEmail) {
@@ -796,11 +828,10 @@ export async function crearViaje(input: NuevoViajeInput): Promise<{ success: boo
       tipo: input.tipo,
       contenedor: input.contenedor?.trim() || 'Por confirmar',
       numeroBL: input.numeroBL?.trim() || null,
-      estatus: 'Pendiente de Aceptación',
+      estatus: 'En asignación de unidad',
       progreso: 0,
       eta: 'Por confirmar',
       carrierId: PRIMARY_CARRIER_ID,
-      aceptadoPorCliente: false,
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
     };
@@ -829,7 +860,7 @@ export async function crearViaje(input: NuevoViajeInput): Promise<{ success: boo
                 <tr><td style="padding:8px 0;color:#64748b;font-weight:600">Configuración</td><td>${input.tipo}</td></tr>
                 ${input.contenedor ? `<tr><td style="padding:8px 0;color:#64748b;font-weight:600">Contenedor</td><td>${input.contenedor}</td></tr>` : ''}
               </table>
-              <p>Una vez aceptado, deberás subir la documentación necesaria para iniciar la operación.</p>
+              <p>Por favor ingresa al portal y sube tu documentación (factura, maniobras y datos de Carta Porte) para iniciar la operación.</p>
               <p style="color:#64748b;font-size:12px;border-top:1px solid #e2e8f0;padding-top:16px;margin-top:24px">MORF Logistics Platform</p>
             </div>`,
         });
@@ -837,6 +868,13 @@ export async function crearViaje(input: NuevoViajeInput): Promise<{ success: boo
     } catch {
       // notificación no bloquea el flujo
     }
+
+    // Notificación in-app al cliente
+    await sendNotification(input.clienteId, {
+      mensaje: `MORF Logistics creó un nuevo embarque para ti: ${input.origen} → ${input.destino}. Sube tu documentación para iniciar.`,
+      tipo: 'info',
+      viajeId: docRef.id,
+    }).catch(() => {});
 
     console.log(`✅ Viaje creado: ${docRef.id} para cliente ${input.clienteId}`);
     return { success: true, viajeId: docRef.id };

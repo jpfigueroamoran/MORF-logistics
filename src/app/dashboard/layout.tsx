@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { Clock, LayoutDashboard, LogOut, Menu, X, LifeBuoy, User } from 'lucide-react';
+import NotificationBell from '@/components/NotificationBell';
 import type { ReactNode } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
@@ -61,6 +62,9 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
         </nav>
 
         <div className="p-4 border-t border-slate-100 space-y-2">
+          <div className="flex justify-center lg:justify-start px-2 py-1">
+            <NotificationBell variant="dark" />
+          </div>
           {(userDisplayName || userEmail) && (
             <div className="flex items-center gap-3 px-4 py-3 rounded-xl bg-slate-50 border border-slate-100">
               <div className="w-8 h-8 rounded-full bg-purple-100 flex items-center justify-center shrink-0">
@@ -87,9 +91,12 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
       {/* Mobile — fixed top bar */}
       <div className="lg:hidden fixed top-0 left-0 right-0 h-16 bg-white border-b border-slate-200 z-50 flex items-center justify-between px-4">
         <span className="font-montserrat font-extrabold text-xl">MORF</span>
-        <button onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)} className="p-2 text-slate-600">
-          {isMobileMenuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
-        </button>
+        <div className="flex items-center gap-1">
+          <NotificationBell variant="dark" />
+          <button onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)} className="p-2 text-slate-600">
+            {isMobileMenuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
+          </button>
+        </div>
       </div>
 
       {/* Mobile — drawer */}
