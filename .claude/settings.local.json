@@ -1,0 +1,22 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(vercel --version)",
+      "Bash(git -C \"c:\\\\Users\\\\Admin\\\\.gemini\\\\antigravity\\\\scratch\\\\morf-logistics\" status --porcelain)",
+      "Bash(npx tsc *)",
+      "Bash(Remove-Item \"c:\\\\Users\\\\Admin\\\\.gemini\\\\antigravity\\\\scratch\\\\morf-logistics\\\\src\\\\middleware.ts\")",
+      "Bash(node -e ' *)",
+      "Bash(vercel env *)",
+      "Bash(rm \"c:/Users/Admin/.gemini/antigravity/scratch/morf-logistics/_fb_key_tmp.json\")",
+      "Bash(vercel --prod)",
+      "Bash(npm run *)",
+      "Bash(vercel ls *)",
+      "Bash(git add *)",
+      "Bash(git commit -m ' *)",
+      "Bash(firebase use *)",
+      "Bash(firebase deploy *)",
+      "Bash(git commit -m 'fix: BOM strip en Firebase init del agente WhatsApp standalone *)",
+      "Bash(node -e \"const p = require\\('./package.json'\\); console.log\\(JSON.stringify\\({tsx: p.dependencies?.tsx || p.devDependencies?.tsx, scripts: p.scripts}, null, 2\\)\\)\")"
+    ]
+  }
+}

@@ -1,0 +1,11 @@
+export const TRIP_STATUSES = [
+  'En asignación de unidad',
+  'Cargando en Terminal',
+  'En Tránsito',
+  'Entregado',
+  'Cancelado',
+] as const;
+
+export type TripStatus = typeof TRIP_STATUSES[number];
+
+export const PRIMARY_CARRIER_ID = 'MORF-CARRIER-01';

@@ -1,6 +1,7 @@
 "use server";
 
 import { admin, db } from '@/lib/firebaseAdmin';
+import { TRIP_STATUSES } from '@/lib/tripConstants';
 import { Resend } from 'resend';
 import crypto from 'crypto';
 
@@ -85,7 +86,7 @@ export async function provisionNewClient(leadData: LeadOnboardingData): Promise<
       tipo: leadData.configuracion.toLowerCase().includes('full') ? 'Full' : 'Sencillo',
       peso: leadData.pesoTon,
       contenedor: leadData.tipoContenedor || 'Pendiente de asignación',
-      estatus: 'En asignación de unidad',
+      estatus: TRIP_STATUSES[0],
       progreso: 0,
       eta: 'Por confirmar',
       createdAt: admin.firestore.FieldValue.serverTimestamp()

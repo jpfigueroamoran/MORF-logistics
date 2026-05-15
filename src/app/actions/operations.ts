@@ -9,6 +9,28 @@ import { Resend } from 'resend';
 // ═══════════════════════════════════════════
 export type UserRole = 'cliente' | 'monitor' | 'admin';
 
+// ── Lead desde Firestore (pipeline B2B) ──────────────────────────────────────
+export interface LeadProspecto {
+  firestoreId: string;
+  nombre: string;
+  empresa: string;
+  email: string;
+  telefono: string;
+  origen: string;
+  destino: string;
+  configuracion: string;
+  pesoTon: number;
+  tipoContenedor?: string;
+}
+
+// ── Nota de bitácora ─────────────────────────────────────────────────────────
+export interface Nota {
+  id: string;
+  texto: string;
+  autor: string;
+  createdAt: string | null;
+}
+
 export interface Viaje {
   id: string;
   clienteId: string;
@@ -24,12 +46,44 @@ export interface Viaje {
   cartaPorteUrl?: string | null;
   cuentaEspejoUrl?: string | null;
   datosCartaPorte?: any;
-  createdAt?: any;
+  createdAt?: string | null;
+  fechaSalidaReal?: string | null;
+}
+
+// Convierte Firestore Timestamps a ISO string para poder serializar al cliente
+function serializeViaje(id: string, data: FirebaseFirestore.DocumentData): Viaje {
+  const toISO = (v: any): string | null =>
+    v && typeof v.toDate === 'function' ? v.toDate().toISOString() : null;
+  return {
+    id,
+    clienteId: data.clienteId ?? '',
+    empresa: data.empresa,
+    origen: data.origen ?? '',
+    destino: data.destino ?? '',
+    contenedor: data.contenedor ?? '',
+    estatus: data.estatus ?? '',
+    progreso: data.progreso ?? 0,
+    eta: data.eta ?? '',
+    tipo: data.tipo ?? 'Sencillo',
+    alerta: data.alerta ?? null,
+    cartaPorteUrl: data.cartaPorteUrl ?? null,
+    cuentaEspejoUrl: data.cuentaEspejoUrl ?? null,
+    datosCartaPorte: data.datosCartaPorte ?? null,
+    createdAt: toISO(data.createdAt),
+    fechaSalidaReal: toISO(data.fechaSalidaReal),
+  };
 }
 
 // ═══════════════════════════════════════════
 // CAPA DE ACCESO A DATOS (DAL)
 // ═══════════════════════════════════════════
+
+export async function getSessionInfo(): Promise<{ uid: string | null; role: UserRole | null }> {
+  const cookieStore = await cookies();
+  const uid = cookieStore.get('user_uid')?.value ?? null;
+  const role = (cookieStore.get('user_role')?.value ?? null) as UserRole | null;
+  return { uid, role };
+}
 
 export async function getViajesActivos(userId: string, role: UserRole): Promise<{ success: boolean; data?: Viaje[]; error?: string }> {
   try {
@@ -44,7 +98,7 @@ export async function getViajesActivos(userId: string, role: UserRole): Promise<
 
     const viajes: Viaje[] = [];
     snapshot.forEach(doc => {
-      viajes.push({ id: doc.id, ...doc.data() } as Viaje);
+      viajes.push(serializeViaje(doc.id, doc.data()));
     });
 
     return { success: true, data: viajes };
@@ -58,13 +112,23 @@ export async function getViajesActivos(userId: string, role: UserRole): Promise<
  * Wrapper que lee uid/role desde las cookies de sesión y devuelve los viajes del cliente autenticado.
  * Llamable desde componentes cliente via useEffect.
  */
-export async function getMyViajes(): Promise<{ success: boolean; data?: Viaje[]; error?: string }> {
+export async function getMyViajes(): Promise<{ success: boolean; data?: Viaje[]; empresa?: string; uid?: string; error?: string }> {
   const cookieStore = await cookies();
   const uid = cookieStore.get('user_uid')?.value;
   const role = cookieStore.get('user_role')?.value as UserRole | undefined;
 
   if (!uid || !role) return { success: false, error: 'No autenticado' };
-  return getViajesActivos(uid, role);
+
+  const [viajesResult, usuarioDoc] = await Promise.all([
+    getViajesActivos(uid, role),
+    db.collection('usuarios').doc(uid).get(),
+  ]);
+
+  const empresa: string | undefined = usuarioDoc.exists
+    ? (usuarioDoc.data()?.empresa ?? undefined)
+    : undefined;
+
+  return { ...viajesResult, empresa, uid };
 }
 
 /**
@@ -81,7 +145,7 @@ export async function getAllViajesOperaciones(): Promise<{ success: boolean; dat
   try {
     const snapshot = await db.collection('viajes').get();
     const viajes: Viaje[] = [];
-    snapshot.forEach(doc => viajes.push({ id: doc.id, ...doc.data() } as Viaje));
+    snapshot.forEach(doc => viajes.push(serializeViaje(doc.id, doc.data())));
     return { success: true, data: viajes };
   } catch (error: any) {
     console.error('❌ Error getAllViajesOperaciones:', error);
@@ -109,6 +173,27 @@ export async function updateViajeStatus(
     };
     if (progreso !== undefined) update.progreso = Math.min(100, Math.max(0, progreso));
     if (alerta !== undefined) update.alerta = alerta;
+
+    if (nuevoEstatus === 'Entregado') {
+      const viajeDoc = await db.collection('viajes').doc(viajeId).get();
+      if (viajeDoc.exists) {
+        const data = viajeDoc.data();
+        update.fechaEntregaReal = admin.firestore.FieldValue.serverTimestamp();
+        
+        const fechaVencimiento = data?.datosCartaPorte?.fechaVencimientoDiasLibres;
+        if (fechaVencimiento) {
+          const vencimiento = new Date(fechaVencimiento).getTime();
+          const entregaReal = Date.now();
+          const diffMs = vencimiento - entregaReal;
+          const dias = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+          if (dias > 0) {
+            update.ahorroGenerado = dias * 3500;
+          } else {
+            update.ahorroGenerado = 0;
+          }
+        }
+      }
+    }
 
     await db.collection('viajes').doc(viajeId).update(update);
     return { success: true };
@@ -180,7 +265,6 @@ export async function startTrip(
       }
     }
 
-    console.log(`✅ Viaje ${viajeId} iniciado. Tracking: ${trackingUrl}`);
     return { success: true };
   } catch (error: any) {
     console.error('❌ Error startTrip:', error);
@@ -279,7 +363,6 @@ export async function sendExpedienteToCarrier(
       expedienteEnviadoAt: admin.firestore.FieldValue.serverTimestamp(),
     });
 
-    console.log(`✅ Expediente enviado al transportista para viaje: ${viajeId}`);
     return { success: true };
   } catch (error: any) {
     console.error('❌ Error sendExpedienteToCarrier:', error);
@@ -293,6 +376,43 @@ export interface Usuario {
   email: string;
   nombre: string;
   role: UserRole;
+}
+
+export async function createClienteDirecto(
+  nombre: string,
+  empresa: string,
+  email: string,
+  telefono?: string
+): Promise<{ success: boolean; tempPassword?: string; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin') return { success: false, error: 'No autorizado' };
+
+  const chars = 'ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+  const rand = Array.from({ length: 8 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
+  const tempPassword = `Morf2026!${rand}`;
+
+  try {
+    const newUser = await admin.auth().createUser({
+      email,
+      password: tempPassword,
+      displayName: nombre,
+    });
+
+    await db.collection('usuarios').doc(newUser.uid).set({
+      nombre,
+      empresa,
+      email,
+      telefono: telefono ?? '',
+      role: 'cliente',
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    return { success: true, tempPassword };
+  } catch (error: any) {
+    console.error('❌ Error createClienteDirecto:', error);
+    return { success: false, error: error.message };
+  }
 }
 
 export async function getUsuarios(): Promise<{ success: boolean; data?: Usuario[]; error?: string }> {
@@ -339,6 +459,215 @@ export async function attachDocumentos(
     return { success: true };
   } catch (error: any) {
     console.error('❌ Error attachDocumentos:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+// ═══════════════════════════════════════════
+// BITÁCORA PERSISTENTE
+// ═══════════════════════════════════════════
+
+export async function addNotaViaje(
+  viajeId: string,
+  texto: string
+): Promise<{ success: boolean; nota?: Nota; error?: string }> {
+  const cookieStore = await cookies();
+  const uid = cookieStore.get('user_uid')?.value;
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+
+  if (!uid || (role !== 'admin' && role !== 'monitor')) {
+    return { success: false, error: 'No autorizado' };
+  }
+
+  try {
+    let autor = role === 'admin' ? 'Admin' : 'Monitor C4';
+    try {
+      const userDoc = await db.collection('usuarios').doc(uid).get();
+      if (userDoc.exists) autor = userDoc.data()?.nombre ?? autor;
+    } catch { /* fallback al rol */ }
+
+    const ref = await db.collection('viajes').doc(viajeId).collection('bitacora').add({
+      texto,
+      autor,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    const nota: Nota = { id: ref.id, texto, autor, createdAt: new Date().toISOString() };
+    return { success: true, nota };
+  } catch (error: any) {
+    console.error('❌ Error addNotaViaje:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+export async function getNotasViaje(
+  viajeId: string
+): Promise<{ success: boolean; data?: Nota[]; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin' && role !== 'monitor') {
+    return { success: false, error: 'No autorizado' };
+  }
+
+  try {
+    const snap = await db.collection('viajes').doc(viajeId).collection('bitacora')
+      .orderBy('createdAt', 'desc').limit(50).get();
+
+    const toISO = (v: any): string | null =>
+      v && typeof v.toDate === 'function' ? v.toDate().toISOString() : null;
+
+    const notas: Nota[] = snap.docs.map(d => ({
+      id: d.id,
+      texto: d.data().texto ?? '',
+      autor: d.data().autor ?? '—',
+      createdAt: toISO(d.data().createdAt),
+    }));
+
+    return { success: true, data: notas };
+  } catch (error: any) {
+    console.error('❌ Error getNotasViaje:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+export async function reportarIncidente(
+  viajeId: string,
+  texto: string,
+  estatus: string,
+  eta: string,
+  progreso: number
+): Promise<{ success: boolean; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin' && role !== 'monitor') {
+    return { success: false, error: 'No autorizado' };
+  }
+
+  try {
+    const uid = cookieStore.get('user_uid')?.value;
+    let autor = role === 'admin' ? 'Admin' : 'Monitor C4';
+    if (uid) {
+      try {
+        const userDoc = await db.collection('usuarios').doc(uid).get();
+        if (userDoc.exists) autor = userDoc.data()?.nombre ?? autor;
+      } catch { /* fallback al rol */ }
+    }
+
+    const viajeRef = db.collection('viajes').doc(viajeId);
+    
+    await Promise.all([
+      viajeRef.collection('bitacora').add({
+        texto: `🚨 INCIDENTE: ${texto}`,
+        autor,
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      }),
+      viajeRef.update({
+        estatus,
+        eta,
+        progreso: Math.min(100, Math.max(0, progreso)),
+        alerta: texto,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      })
+    ]);
+
+    return { success: true };
+  } catch (error: any) {
+    return { success: false, error: error.message };
+  }
+}
+
+// ═══════════════════════════════════════════
+// PIPELINE B2B — LEADS DESDE FIRESTORE
+// ═══════════════════════════════════════════
+
+export async function getLeadsFromFirestore(): Promise<{ success: boolean; data?: LeadProspecto[]; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin') return { success: false, error: 'No autorizado' };
+
+  try {
+    const snap = await db.collection('leads_transporte')
+      .where('botActive', '==', true)
+      .orderBy('ultimaInteraccion', 'desc')
+      .get();
+
+    const leads: LeadProspecto[] = [];
+    snap.forEach(doc => {
+      const d = doc.data();
+      if (d.clienteId) return; // ya vinculado a un cliente
+      leads.push({
+        firestoreId: doc.id,
+        nombre: d.nombre ?? d.telefono ?? 'Sin nombre',
+        empresa: d.empresa ?? 'Sin empresa',
+        email: d.email ?? '',
+        telefono: d.telefono ?? '',
+        origen: d.origen ?? 'Por confirmar',
+        destino: d.destino ?? 'Por confirmar',
+        configuracion: d.config ?? d.configuracion ?? 'Sencillo',
+        pesoTon: d.pesoTon ?? 0,
+        tipoContenedor: d.tipoContenedor ?? 'Pendiente de asignación',
+      });
+    });
+
+    return { success: true, data: leads };
+  } catch (error: any) {
+    console.error('❌ Error getLeadsFromFirestore:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+// ═══════════════════════════════════════════
+// REPORTE DE CONVERSIÓN PIPELINE B2B
+// ═══════════════════════════════════════════
+
+export interface ConversionStats {
+  totalLeads: number;
+  convertidos: number;
+  pendientes: number;
+  tasaConversion: number;
+  viajesEsteMes: number;
+}
+
+export async function getConversionStats(): Promise<{ success: boolean; data?: ConversionStats; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin') return { success: false, error: 'No autorizado' };
+
+  try {
+    const now = new Date();
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+
+    const [leadsSnap, viajesSnap] = await Promise.all([
+      db.collection('leads_transporte').get(),
+      db.collection('viajes').get(),
+    ]);
+
+    let totalLeads = 0;
+    let convertidos = 0;
+
+    leadsSnap.forEach(doc => {
+      const d = doc.data();
+      totalLeads++;
+      if (d.clienteId) convertidos++;
+    });
+
+    // Count viajes created this month
+    let viajesEsteMes = 0;
+    viajesSnap.forEach(doc => {
+      const d = doc.data();
+      const createdAt = d.createdAt?.toDate?.() as Date | undefined;
+      if (createdAt && createdAt >= startOfMonth) viajesEsteMes++;
+    });
+
+    const pendientes = totalLeads - convertidos;
+    const tasaConversion = totalLeads > 0 ? Math.round((convertidos / totalLeads) * 100) : 0;
+
+    return {
+      success: true,
+      data: { totalLeads, convertidos, pendientes, tasaConversion, viajesEsteMes },
+    };
+  } catch (error: any) {
+    console.error('❌ Error getConversionStats:', error);
     return { success: false, error: error.message };
   }
 }

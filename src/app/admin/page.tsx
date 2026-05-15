@@ -1,46 +1,13 @@
 "use client";
 
 import React, { useState, useEffect } from 'react';
-import { provisionNewClient, LeadOnboardingData } from '@/app/actions/onboarding';
-import { sendExpedienteToCarrier, getAllViajesOperaciones, getUsuarios, type Viaje, type Usuario } from '@/app/actions/operations';
+import { provisionNewClient } from '@/app/actions/onboarding';
+import { sendExpedienteToCarrier, getAllViajesOperaciones, getUsuarios, createClienteDirecto, getLeadsFromFirestore, getConversionStats, type Viaje, type Usuario, type LeadProspecto, type ConversionStats } from '@/app/actions/operations';
 import {
   CheckCircle2, UserPlus, Users, Search, Copy, Loader2,
-  ArrowRight, LayoutDashboard, Truck, Briefcase, Send, MapPin
+  ArrowRight, LayoutDashboard, Truck, Briefcase, Send, MapPin, X, Eye, EyeOff
 } from 'lucide-react';
 import Link from 'next/link';
-
-// ═══════════════════════════════════════════
-// MOCK DATA
-// ═══════════════════════════════════════════
-
-const MOCK_LEADS: LeadOnboardingData[] = [
-  {
-    nombre: 'Juan Pérez',
-    empresa: 'Apex Logistics SA de CV',
-    email: 'qfbjupamo@gmail.com',
-    telefono: '+525551234567',
-    origen: 'Lázaro Cárdenas - APM Terminals',
-    destino: 'Parque Industrial Qro.',
-    configuracion: 'Full',
-    pesoTon: 45,
-    tipoContenedor: 'MSKU 1234567 (40 HQ)',
-  },
-  {
-    nombre: 'Ana Rodríguez',
-    empresa: 'Global Forwarding MX',
-    email: 'ana.rodriguez@globalf.com',
-    telefono: '+528189876543',
-    origen: 'Manzanillo - Contecon',
-    destino: 'Monterrey, NL',
-    configuracion: 'Sencillo',
-    pesoTon: 22,
-    tipoContenedor: 'Pendiente de asignación',
-  },
-];
-
-const MOCK_CLIENTES = [
-  { id: 'usr_8492019482', empresa: 'Industrias Mex', email: 'logistica@indmex.com' },
-];
 
 type ExpedienteEstatus = 'Pendiente' | 'Enviando' | 'Expediente Enviado' | 'Error';
 
@@ -56,42 +23,6 @@ interface ViajeActivo {
   expedienteEstatus: ExpedienteEstatus;
 }
 
-const MOCK_VIAJES_ACTIVOS: ViajeActivo[] = [
-  {
-    id: 'TRP-8492',
-    cliente: 'Apex Logistics',
-    origen: 'Lázaro Cárdenas, MICH',
-    destino: 'Querétaro, QRO',
-    contenedor: 'MSKU-893021-4',
-    tipo: 'Sencillo',
-    estatus: 'En Tránsito',
-    tieneDatosCartaPorte: true,
-    expedienteEstatus: 'Pendiente',
-  },
-  {
-    id: 'TRP-8493',
-    cliente: 'Global Forwarding MX',
-    origen: 'Manzanillo, COL',
-    destino: 'Ciudad de México, CDMX',
-    contenedor: 'CMAU-449201-8 / HLXU-119283-0',
-    tipo: 'Full',
-    estatus: 'Cargando en Terminal',
-    tieneDatosCartaPorte: true,
-    expedienteEstatus: 'Pendiente',
-  },
-  {
-    id: 'TRP-8504',
-    cliente: 'Industrias Mex',
-    origen: 'Altamira, TAMPS',
-    destino: 'Monterrey, NL',
-    contenedor: 'Pendiente de asignación',
-    tipo: 'Sencillo',
-    estatus: 'En asignación de unidad',
-    tieneDatosCartaPorte: false,
-    expedienteEstatus: 'Pendiente',
-  },
-];
-
 // ═══════════════════════════════════════════
 // COMPONENT
 // ═══════════════════════════════════════════
@@ -99,7 +30,9 @@ const MOCK_VIAJES_ACTIVOS: ViajeActivo[] = [
 export default function AdminPage() {
   const [activeTab, setActiveTab] = useState<'pipeline' | 'viajes' | 'clientes'>('pipeline');
 
-  const [leads, setLeads] = useState<LeadOnboardingData[]>(MOCK_LEADS);
+  const [leads, setLeads] = useState<LeadProspecto[]>([]);
+  const [isLoadingLeads, setIsLoadingLeads] = useState(false);
+  const [conversionStats, setConversionStats] = useState<ConversionStats | null>(null);
   const [processingEmail, setProcessingEmail] = useState<string | null>(null);
   const [notification, setNotification] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
@@ -110,7 +43,25 @@ export default function AdminPage() {
 
   const [searchTerm, setSearchTerm] = useState('');
 
+  // Modal "Nuevo Cliente"
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [createForm, setCreateForm] = useState({ nombre: '', empresa: '', email: '', telefono: '' });
+  const [isCreating, setIsCreating] = useState(false);
+  const [createResult, setCreateResult] = useState<{ tempPassword: string } | null>(null);
+  const [showPassword, setShowPassword] = useState(false);
+
   useEffect(() => {
+    if (activeTab === 'pipeline' && leads.length === 0) {
+      setIsLoadingLeads(true);
+      Promise.all([
+        getLeadsFromFirestore(),
+        getConversionStats(),
+      ]).then(([leadsResult, statsResult]) => {
+        if (leadsResult.success && leadsResult.data) setLeads(leadsResult.data);
+        if (statsResult.success && statsResult.data) setConversionStats(statsResult.data);
+        setIsLoadingLeads(false);
+      });
+    }
     if (activeTab === 'viajes' && viajes.length === 0) {
       setIsLoadingViajes(true);
       getAllViajesOperaciones().then(result => {
@@ -144,10 +95,20 @@ export default function AdminPage() {
     setTimeout(() => setNotification(null), 5000);
   };
 
-  const handleConvertirLead = async (lead: LeadOnboardingData) => {
+  const handleConvertirLead = async (lead: LeadProspecto) => {
     setProcessingEmail(lead.email);
     try {
-      const result = await provisionNewClient(lead);
+      const result = await provisionNewClient({
+        nombre: lead.nombre,
+        empresa: lead.empresa,
+        email: lead.email,
+        telefono: lead.telefono,
+        origen: lead.origen,
+        destino: lead.destino,
+        configuracion: lead.configuracion,
+        pesoTon: lead.pesoTon,
+        tipoContenedor: lead.tipoContenedor,
+      });
       if (result.success) {
         showNotification('Cliente provisionado. Accesos enviados y viaje creado en consola operativa.', 'success');
         setLeads(prev => prev.filter(l => l.email !== lead.email));
@@ -183,8 +144,152 @@ export default function AdminPage() {
     c.email.toLowerCase().includes(searchTerm.toLowerCase())
   );
 
+  const handleCreateCliente = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsCreating(true);
+    const result = await createClienteDirecto(
+      createForm.nombre, createForm.empresa, createForm.email, createForm.telefono || undefined
+    );
+    setIsCreating(false);
+    if (result.success && result.tempPassword) {
+      setCreateResult({ tempPassword: result.tempPassword });
+      // Agregar a la lista local sin recargar
+      setClientes(prev => [...prev, {
+        id: '...',
+        nombre: createForm.nombre,
+        empresa: createForm.empresa,
+        email: createForm.email,
+        role: 'cliente',
+      }]);
+    } else {
+      showNotification(result.error || 'Error al crear cliente.', 'error');
+      setShowCreateModal(false);
+    }
+  };
+
+  const closeCreateModal = () => {
+    setShowCreateModal(false);
+    setCreateForm({ nombre: '', empresa: '', email: '', telefono: '' });
+    setCreateResult(null);
+    setShowPassword(false);
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 p-6 md:p-12 font-inter pb-24 relative">
+
+      {/* MODAL: NUEVO CLIENTE */}
+      {showCreateModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-3xl shadow-2xl w-full max-w-md p-8 relative animate-in fade-in zoom-in-95 duration-200">
+            <button onClick={closeCreateModal} className="absolute top-4 right-4 text-slate-400 hover:text-slate-700 transition-colors">
+              <X className="w-5 h-5" />
+            </button>
+
+            {createResult ? (
+              /* Pantalla de éxito: mostrar credenciales */
+              <div className="text-center">
+                <div className="w-14 h-14 bg-emerald-100 rounded-2xl flex items-center justify-center mx-auto mb-4">
+                  <CheckCircle2 className="w-7 h-7 text-emerald-600" />
+                </div>
+                <h2 className="font-montserrat font-bold text-xl text-slate-900 mb-1">Cliente creado</h2>
+                <p className="text-slate-500 text-sm mb-6">
+                  Comparte estas credenciales con <strong>{createForm.nombre}</strong>. El cliente accede a su dashboard en <code className="text-xs bg-slate-100 px-1 py-0.5 rounded">/login</code>.
+                </p>
+                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-5 text-left space-y-3 mb-6">
+                  <div>
+                    <p className="text-xs text-slate-400 uppercase tracking-wider font-semibold mb-1">Correo</p>
+                    <p className="font-mono text-sm text-slate-800 select-all">{createForm.email}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-400 uppercase tracking-wider font-semibold mb-1">Contraseña temporal</p>
+                    <div className="flex items-center gap-2">
+                      <p className="font-mono text-sm text-slate-800 select-all flex-1">
+                        {showPassword ? createResult.tempPassword : '••••••••••••••'}
+                      </p>
+                      <button onClick={() => setShowPassword(p => !p)} className="text-slate-400 hover:text-slate-700">
+                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                      <button
+                        onClick={() => navigator.clipboard.writeText(createResult.tempPassword)}
+                        className="text-slate-400 hover:text-[#7C3AED]"
+                        title="Copiar"
+                      >
+                        <Copy className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <button
+                  onClick={closeCreateModal}
+                  className="w-full bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-semibold py-3 rounded-xl transition-colors"
+                >
+                  Listo
+                </button>
+              </div>
+            ) : (
+              /* Formulario de creación */
+              <>
+                <div className="mb-6">
+                  <div className="w-12 h-12 bg-purple-100 rounded-2xl flex items-center justify-center mb-4">
+                    <UserPlus className="w-6 h-6 text-[#7C3AED]" />
+                  </div>
+                  <h2 className="font-montserrat font-bold text-xl text-slate-900">Nuevo Cliente</h2>
+                  <p className="text-slate-500 text-sm mt-1">Se creará la cuenta y se generará una contraseña temporal.</p>
+                </div>
+                <form onSubmit={handleCreateCliente} className="space-y-4">
+                  <div>
+                    <label className="text-xs font-semibold text-slate-600 uppercase tracking-wider block mb-1">Nombre completo</label>
+                    <input
+                      required
+                      value={createForm.nombre}
+                      onChange={e => setCreateForm(f => ({ ...f, nombre: e.target.value }))}
+                      placeholder="Ana Rodríguez"
+                      className="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#7C3AED] bg-slate-50"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-semibold text-slate-600 uppercase tracking-wider block mb-1">Empresa</label>
+                    <input
+                      required
+                      value={createForm.empresa}
+                      onChange={e => setCreateForm(f => ({ ...f, empresa: e.target.value }))}
+                      placeholder="Importaciones SA de CV"
+                      className="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#7C3AED] bg-slate-50"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-semibold text-slate-600 uppercase tracking-wider block mb-1">Correo corporativo</label>
+                    <input
+                      required
+                      type="email"
+                      value={createForm.email}
+                      onChange={e => setCreateForm(f => ({ ...f, email: e.target.value }))}
+                      placeholder="logistica@empresa.com"
+                      className="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#7C3AED] bg-slate-50"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-semibold text-slate-600 uppercase tracking-wider block mb-1">Teléfono <span className="text-slate-400 normal-case font-normal">(opcional)</span></label>
+                    <input
+                      value={createForm.telefono}
+                      onChange={e => setCreateForm(f => ({ ...f, telefono: e.target.value }))}
+                      placeholder="+52 55 1234 5678"
+                      className="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#7C3AED] bg-slate-50"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={isCreating}
+                    className="w-full bg-[#7C3AED] hover:bg-[#6D28D9] disabled:bg-slate-300 text-white font-semibold py-3.5 rounded-xl transition-colors flex items-center justify-center gap-2 mt-2"
+                  >
+                    {isCreating ? <><Loader2 className="w-4 h-4 animate-spin" /> Creando cuenta...</> : <><UserPlus className="w-4 h-4" /> Crear Cliente</>}
+                  </button>
+                </form>
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* TOAST */}
       {notification && (
@@ -235,6 +340,42 @@ export default function AdminPage() {
         {/* TAB 1: PIPELINE B2B */}
         {activeTab === 'pipeline' && (
           <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
+
+            {/* Conversion Report KPI Banner */}
+            {conversionStats ? (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
+                  <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1">Total Leads</p>
+                  <p className="text-3xl font-bold text-slate-900">{conversionStats.totalLeads}</p>
+                  <p className="text-xs text-slate-400 mt-1">Pipeline acumulado</p>
+                </div>
+                <div className="bg-white rounded-2xl border border-emerald-200 shadow-sm p-5">
+                  <p className="text-xs font-semibold text-emerald-500 uppercase tracking-wider mb-1">Convertidos</p>
+                  <p className="text-3xl font-bold text-emerald-600">{conversionStats.convertidos}</p>
+                  <p className="text-xs text-emerald-400 mt-1">Clientes activos</p>
+                </div>
+                <div className="bg-white rounded-2xl border border-purple-200 shadow-sm p-5">
+                  <p className="text-xs font-semibold text-purple-500 uppercase tracking-wider mb-1">Tasa Conversión</p>
+                  <p className="text-3xl font-bold text-purple-600">{conversionStats.tasaConversion}%</p>
+                  <p className="text-xs text-purple-400 mt-1">Leads → Clientes</p>
+                </div>
+                <div className="bg-white rounded-2xl border border-teal-200 shadow-sm p-5">
+                  <p className="text-xs font-semibold text-teal-500 uppercase tracking-wider mb-1">Viajes este Mes</p>
+                  <p className="text-3xl font-bold text-teal-600">{conversionStats.viajesEsteMes}</p>
+                  <p className="text-xs text-teal-400 mt-1">Operaciones reales</p>
+                </div>
+              </div>
+            ) : isLoadingLeads ? (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                {[1,2,3,4].map(i => (
+                  <div key={i} className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 animate-pulse">
+                    <div className="h-3 bg-slate-200 rounded w-1/2 mb-3" />
+                    <div className="h-8 bg-slate-200 rounded w-2/3" />
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
             <div className="bg-white rounded-3xl shadow-sm border border-slate-200 p-8">
               <div className="flex items-center justify-between mb-6 border-b border-slate-100 pb-4">
                 <h2 className="font-montserrat font-bold text-xl text-slate-800 flex items-center gap-2">
@@ -398,15 +539,23 @@ export default function AdminPage() {
                 <h2 className="font-montserrat font-bold text-xl text-slate-800 flex items-center gap-2">
                   <Users className="w-6 h-6 text-slate-400" /> Directorio de Clientes
                 </h2>
-                <div className="relative w-full sm:w-64">
-                  <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                  <input
-                    type="text"
-                    value={searchTerm}
-                    onChange={e => setSearchTerm(e.target.value)}
-                    placeholder="Buscar empresa..."
-                    className="w-full pl-9 pr-4 py-2 rounded-lg border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
-                  />
+                <div className="flex items-center gap-3 w-full sm:w-auto">
+                  <div className="relative flex-1 sm:w-56">
+                    <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={searchTerm}
+                      onChange={e => setSearchTerm(e.target.value)}
+                      placeholder="Buscar empresa..."
+                      className="w-full pl-9 pr-4 py-2 rounded-lg border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
+                    />
+                  </div>
+                  <button
+                    onClick={() => setShowCreateModal(true)}
+                    className="bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-semibold px-4 py-2 rounded-xl text-sm flex items-center gap-2 transition-colors shadow-sm shrink-0"
+                  >
+                    <UserPlus className="w-4 h-4" /> Nuevo Cliente
+                  </button>
                 </div>
               </div>
 

@@ -4,22 +4,28 @@ import type { NextRequest } from 'next/server';
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  const isDashboardRoute = pathname.startsWith('/dashboard');
-  const isAdminOrMonitorRoute = pathname.startsWith('/admin') || pathname.startsWith('/monitor');
+  const token = request.cookies.get('auth_token')?.value;
+  const role  = request.cookies.get('user_role')?.value;
 
-  if (isDashboardRoute || isAdminOrMonitorRoute) {
-    const userRoleCookie = request.cookies.get('user_role')?.value;
-    const isAuthenticated = request.cookies.has('auth_token') || request.cookies.has('user_role');
+  // Sin sesión → login
+  if (!token || !role) {
+    return NextResponse.redirect(new URL('/login', request.url));
+  }
 
-    if (!isAuthenticated) {
-      return NextResponse.redirect(new URL('/login', request.url));
-    }
+  // /dashboard → solo clientes
+  if (pathname.startsWith('/dashboard') && role !== 'cliente') {
+    return NextResponse.redirect(new URL('/monitor', request.url));
+  }
 
-    if (isAdminOrMonitorRoute) {
-      if (userRoleCookie !== 'admin' && userRoleCookie !== 'monitor') {
-        return NextResponse.redirect(new URL('/dashboard', request.url));
-      }
-    }
+  // /monitor → admin o monitor
+  if (pathname.startsWith('/monitor') && role !== 'admin' && role !== 'monitor') {
+    return NextResponse.redirect(new URL('/dashboard', request.url));
+  }
+
+  // /admin → solo admin
+  if (pathname.startsWith('/admin') && role !== 'admin') {
+    const home = role === 'cliente' ? '/dashboard' : '/monitor';
+    return NextResponse.redirect(new URL(home, request.url));
   }
 
   return NextResponse.next();

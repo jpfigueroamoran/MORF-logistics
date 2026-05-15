@@ -5,6 +5,7 @@ import * as admin from 'firebase-admin';
 import { updateNotionLeadStatus } from '../services/notionCRM';
 import { calculateRouteDistance } from '../services/routeService';
 import { calcularCotizacion, determinarConfiguracion, type ConfiguracionSCT } from '../services/pricingEngine';
+import { TRIP_STATUSES } from '../tripConstants';
 import dotenv from 'dotenv';
 
 dotenv.config({ path: '.env.local' });
@@ -39,30 +40,32 @@ const db = admin.firestore();
 // ─── GEMINI ───────────────────────────────────────────────────────────────────
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || '');
 
-// Classifier: JSON estructurado — gemini-flash es suficiente y rápido
 const classifier = genAI.getGenerativeModel({
-  model: 'gemini-1.5-flash',
+  model: 'gemini-2.0-flash-lite',
   generationConfig: { responseMimeType: 'application/json' },
 });
 
-// Responder: genera lenguaje natural con contexto inyectado
-const responder = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
+const responder = genAI.getGenerativeModel({ model: 'gemini-2.0-flash-lite' });
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // PARÁMETROS DE NEGOCIO
-// Ajusta estos valores según tus márgenes reales
 // ═══════════════════════════════════════════════════════════════════════════════
 
-// El bot puede ofrecer hasta este % de descuento sobre el precio máximo antes de escalar.
-// El precio de piso es total_min del pricingEngine (ya refleja tarifa mínima por km).
-const DESCUENTO_MAX_AUTONOMO = 0.05; // 5%
+const DESCUENTO_MAX_AUTONOMO = 0.05;
+
+// Subset of TRIP_STATUSES that triggers proactive WhatsApp push notifications
+const NOTIFY_STATUSES = ['Cargando en Terminal', 'En Tránsito', 'Entregado'] as const;
+type NotifyStatus = typeof NOTIFY_STATUSES[number];
+
+// In-memory guard against rapid duplicate notifications within the same process run
+const pendingNotifications = new Set<string>();
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // TIPOS
 // ═══════════════════════════════════════════════════════════════════════════════
 
 interface IntentResult {
-  intent: 'cotizacion' | 'negociacion' | 'seguimiento' | 'actualizacion' | 'soporte' | 'saludo' | 'otro';
+  intent: 'cotizacion' | 'negociacion' | 'seguimiento' | 'consulta' | 'actualizacion' | 'soporte' | 'saludo' | 'otro';
   entities: {
     origen?: string;
     destino?: string;
@@ -103,11 +106,13 @@ interface BusinessContext {
 // STAGE 1 — CLASIFICADOR DE INTENTO (JSON, TypeScript decide)
 // ═══════════════════════════════════════════════════════════════════════════════
 
+const VALID_STATUSES = TRIP_STATUSES.join(', ');
+
 const CLASSIFIER_PROMPT = `Eres un clasificador JSON para una empresa de logística de carga terrestre.
 Analiza el mensaje y responde SOLO con JSON válido con esta estructura exacta:
 
 {
-  "intent": "cotizacion" | "negociacion" | "seguimiento" | "actualizacion" | "soporte" | "saludo" | "otro",
+  "intent": "cotizacion" | "negociacion" | "seguimiento" | "consulta" | "actualizacion" | "soporte" | "saludo" | "otro",
   "entities": {
     "origen": string | null,
     "destino": string | null,
@@ -127,8 +132,9 @@ Analiza el mensaje y responde SOLO con JSON válido con esta estructura exacta:
 Reglas:
 - cotizacion: pide precio o tarifa
 - negociacion: propone un precio o pide descuento
-- seguimiento: pregunta por estatus, ubicación o ETA de su carga
-- actualizacion: quiere modificar datos de un viaje (estatus, eta, alerta)
+- seguimiento: pregunta por estatus, ubicación, ETA o GPS de una carga en tránsito
+- consulta: escribe "estatus", "dónde está mi carga", "mi viaje", o proporciona un ID de viaje para consultar su estado
+- actualizacion: quiere modificar datos de un viaje (estatus, eta, alerta). Estatus válidos: ${VALID_STATUSES}
 - soporte: tiene problema o queja
 - saludo: saludo inicial o presentación
 - needsHandoff: true si pide crédito a plazo, condiciones especiales, o hablar con persona humana`;
@@ -171,7 +177,6 @@ async function evaluarPrecio(
 
     const tarifaMaxima = cot.total_max;
     const tarifaMinima = cot.total_min;
-    // El bot puede ir hasta 5% abajo del máximo, pero nunca por debajo del piso (total_min)
     const pisoAutonomo = Math.max(tarifaMinima, tarifaMaxima * (1 - DESCUENTO_MAX_AUTONOMO));
 
     if (!precioSolicitado) {
@@ -241,6 +246,27 @@ async function findClientTrips(phoneNumber: string): Promise<any[]> {
   return snap.docs.map(d => ({ id: d.id, ...d.data() }));
 }
 
+async function findTripById(viajeId: string, phoneNumber: string): Promise<any | null> {
+  try {
+    const doc = await db.collection('viajes').doc(viajeId).get();
+    if (!doc.exists) return null;
+
+    // Verify the querying phone belongs to this trip's client
+    const data = doc.data()!;
+    const leadsSnap = await db.collection('leads_transporte')
+      .where('telefono', '==', phoneNumber).limit(1).get();
+
+    if (!leadsSnap.empty) {
+      const leadClienteId = leadsSnap.docs[0].data().clienteId;
+      if (leadClienteId && leadClienteId !== data.clienteId) return null;
+    }
+
+    return { id: doc.id, ...data };
+  } catch {
+    return null;
+  }
+}
+
 async function updateTripFromBot(
   viajeId: string,
   updates: { estatus?: string; eta?: string; alerta?: string | null; progreso?: number }
@@ -279,6 +305,137 @@ async function upsertLead(
   } catch (err) {
     console.error('❌ Error upsertLead:', err);
   }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// PROACTIVE NOTIFICATIONS — Firestore listener for push alerts
+// ═══════════════════════════════════════════════════════════════════════════════
+
+function normalizePhoneToWA(phone: string): string {
+  const digits = phone.replace(/\D/g, '');
+  const withCountry = digits.startsWith('52') ? digits : `52${digits}`;
+  return `${withCountry}@c.us`;
+}
+
+async function getClientPhoneForTrip(clienteId: string): Promise<string | null> {
+  try {
+    const userDoc = await db.collection('usuarios').doc(clienteId).get();
+    if (userDoc.exists && userDoc.data()?.telefono) {
+      return userDoc.data()!.telefono as string;
+    }
+  } catch { /* fall through */ }
+
+  try {
+    const snap = await db.collection('leads_transporte')
+      .where('clienteId', '==', clienteId).limit(1).get();
+    if (!snap.empty && snap.docs[0].data().telefono) {
+      return snap.docs[0].data().telefono as string;
+    }
+  } catch { /* fall through */ }
+
+  return null;
+}
+
+function buildStatusMessage(status: NotifyStatus, gpsUrl?: string | null): string {
+  switch (status) {
+    case 'Cargando en Terminal':
+      return '📦 Tu unidad ha ingresado a la terminal y está iniciando proceso de carga.';
+    case 'En Tránsito':
+      return `🚛 ¡Ruta iniciada! Tu carga ya está en movimiento.${gpsUrl ? ` Puedes rastrearla aquí: ${gpsUrl}` : ''}`;
+    case 'Entregado':
+      return '✅ Entrega exitosa. Tu contenedor ha sido liberado en destino.';
+  }
+}
+
+async function sendProactiveMessage(chatId: string, text: string, waClient: Client): Promise<void> {
+  try {
+    await waClient.sendMessage(chatId, text);
+    console.log(`📤 Push → ${chatId.replace('@c.us', '')}: "${text.substring(0, 70)}..."`);
+  } catch (err) {
+    console.error(`❌ Error enviando push a ${chatId}:`, err);
+  }
+}
+
+function startFirestoreListener(waClient: Client): void {
+  type CachedState = { estatus: string; alerta: string | null };
+  const stateCache = new Map<string, CachedState>();
+  let initialized = false;
+
+  db.collection('viajes').onSnapshot(async (snapshot) => {
+    if (!initialized) {
+      snapshot.docs.forEach(doc => {
+        const d = doc.data();
+        stateCache.set(doc.id, { estatus: d.estatus ?? '', alerta: d.alerta ?? null });
+      });
+      initialized = true;
+      console.log(`👂 Listener activo — ${snapshot.docs.length} viajes en monitoreo.`);
+      return;
+    }
+
+    for (const change of snapshot.docChanges()) {
+      const doc = change.doc;
+      const newData = doc.data();
+
+      if (change.type === 'added') {
+        stateCache.set(doc.id, { estatus: newData.estatus ?? '', alerta: newData.alerta ?? null });
+        continue;
+      }
+
+      if (change.type !== 'modified') continue;
+
+      const prev = stateCache.get(doc.id) ?? { estatus: '', alerta: null };
+      // Update cache before any awaits to prevent duplicate processing on re-trigger
+      stateCache.set(doc.id, { estatus: newData.estatus ?? '', alerta: newData.alerta ?? null });
+
+      // Changes written by the bot itself must not loop back as notifications
+      if (newData.updatedByBot === true) continue;
+
+      const clienteId = newData.clienteId as string | undefined;
+      if (!clienteId) continue;
+
+      // ── ALERTA push ──────────────────────────────────────────────────────────
+      const newAlerta = newData.alerta ?? null;
+      if (newAlerta && newAlerta !== prev.alerta) {
+        const phone = await getClientPhoneForTrip(clienteId);
+        if (phone) {
+          const msg = `🚨 MORF Alert: Se ha reportado una novedad en tu viaje ${doc.id}. Detalle: ${newAlerta}. Tu monitor asignado ya está atendiendo la situación.`;
+          await sendProactiveMessage(normalizePhoneToWA(phone), msg, waClient);
+        }
+      }
+
+      // ── ESTATUS push ─────────────────────────────────────────────────────────
+      const newEstatus = newData.estatus ?? '';
+      if (newEstatus !== prev.estatus && (NOTIFY_STATUSES as ReadonlyArray<string>).includes(newEstatus)) {
+        const dedupKey = `${doc.id}::${newEstatus}`;
+        if (pendingNotifications.has(dedupKey)) continue;
+
+        // Cross-session dedup: check Firestore log
+        const notifLog: Record<string, string> = newData.notificaciones ?? {};
+        if (notifLog[newEstatus]) {
+          console.log(`⏭️  Push '${newEstatus}' para ${doc.id} ya registrado — skip.`);
+          continue;
+        }
+
+        pendingNotifications.add(dedupKey);
+        try {
+          const phone = await getClientPhoneForTrip(clienteId);
+          if (phone) {
+            const msg = buildStatusMessage(newEstatus as NotifyStatus, newData.cuentaEspejoUrl ?? null);
+            await sendProactiveMessage(normalizePhoneToWA(phone), msg, waClient);
+
+            // Persist notification log so restarts don't re-send
+            await db.collection('viajes').doc(doc.id).update({
+              [`notificaciones.${newEstatus}`]: new Date().toISOString(),
+            }).catch(() => {});
+          }
+        } finally {
+          pendingNotifications.delete(dedupKey);
+        }
+      }
+    }
+  }, (err) => {
+    console.error('❌ Firestore listener error:', err);
+  });
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -334,24 +491,38 @@ async function runBusinessEngine(intent: IntentResult, phoneNumber: string): Pro
     }
   }
 
-  // ── SEGUIMIENTO / CONSULTA DE CARGA ──────────────────────────────────────
-  if (intent.intent === 'seguimiento' || intent.intent === 'actualizacion') {
-    const trips = await findClientTrips(phoneNumber);
+  // ── SEGUIMIENTO / CONSULTA ────────────────────────────────────────────────
+  if (intent.intent === 'seguimiento' || intent.intent === 'consulta' || intent.intent === 'actualizacion') {
+    // T3: If a specific trip ID is provided, fetch it directly
+    let trips: any[];
+    if (entities.viajeId && (intent.intent === 'consulta' || intent.intent === 'seguimiento')) {
+      const trip = await findTripById(entities.viajeId, phoneNumber);
+      trips = trip ? [trip] : [];
+    } else {
+      trips = await findClientTrips(phoneNumber);
+    }
     ctx.trips = trips;
 
     if (trips.length === 0) {
       ctx.contextBlocks.push(
-        `[FIRESTORE] No se encontraron viajes activos para este número.\n` +
-        `INSTRUCCIÓN: Pide el ID del viaje (TRP-XXXX) o confirma que el número esté registrado en la plataforma.`
+        `[FIRESTORE] No se encontraron viajes para este número${entities.viajeId ? ` con ID ${entities.viajeId}` : ''}.\n` +
+        `INSTRUCCIÓN: Pide el ID del viaje (ej. ABC123) o confirma que el número esté registrado en la plataforma.`
       );
     } else {
-      const summaries = trips.map(t =>
-        `• ${t.id} | ${t.origen} → ${t.destino} | Estatus: ${t.estatus} | Progreso: ${t.progreso ?? 0}% | ETA: ${t.eta ?? 'Por confirmar'}${t.alerta ? ` | ⚠️ ${t.alerta}` : ''}`
-      ).join('\n');
-      ctx.contextBlocks.push(`[FIRESTORE — VIAJES ACTIVOS]\n${summaries}\nINSTRUCCIÓN: Informa el estatus de forma clara y directa.`);
+      const summaries = trips.map(t => {
+        const diasLibres = t.datosCartaPorte?.fechaVencimientoDiasLibres
+          ? ` | Días libres vencen: ${t.datosCartaPorte.fechaVencimientoDiasLibres}`
+          : '';
+        const gps = t.cuentaEspejoUrl ? ` | GPS: ${t.cuentaEspejoUrl}` : '';
+        const alerta = t.alerta ? ` | ⚠️ ${t.alerta}` : '';
+        return `• ${t.id} | ${t.origen} → ${t.destino} | Estatus: ${t.estatus} | Progreso: ${t.progreso ?? 0}% | ETA: ${t.eta ?? 'Por confirmar'}${gps}${diasLibres}${alerta}`;
+      }).join('\n');
+      ctx.contextBlocks.push(
+        `[FIRESTORE — VIAJES]\n${summaries}\n` +
+        `INSTRUCCIÓN: Informa el estatus de forma clara y directa. Si hay GPS, compártelo. Si hay días libres próximos a vencer, menciónalo.`
+      );
     }
 
-    // Actualización desde WhatsApp (operador/cliente con acceso)
     if (intent.intent === 'actualizacion' && entities.viajeId) {
       const updates: Record<string, any> = {};
       if (entities.nuevoEstatus) updates.estatus = entities.nuevoEstatus;
@@ -417,8 +588,22 @@ async function generateResponse(
     ],
   });
 
-  const result = await chat.sendMessage(message);
-  return result.response.text();
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const result = await chat.sendMessage(message);
+      return result.response.text();
+    } catch (err: any) {
+      const is429 = err?.status === 429;
+      if (is429 && attempt < 3) {
+        const delay = attempt * 12_000; // 12s, 24s
+        console.warn(`⏳ Gemini 429 — reintento ${attempt}/3 en ${delay / 1000}s`);
+        await new Promise(r => setTimeout(r, delay));
+      } else {
+        throw err;
+      }
+    }
+  }
+  throw new Error('Gemini no respondió tras 3 intentos');
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -461,7 +646,10 @@ client.on('qr', (qr) => {
   qrcode.generate(qr, { small: true });
 });
 
-client.on('ready', () => console.log('✅ Agente MORF conectado.'));
+client.on('ready', () => {
+  console.log('✅ Agente MORF conectado.');
+  startFirestoreListener(client);
+});
 
 client.on('message', async (msg) => {
   const senderId = msg.from;
@@ -496,10 +684,16 @@ client.on('message', async (msg) => {
     const rawMessages: any[] = chatDoc.exists ? (chatDoc.data()?.messages ?? []) : [];
     const last10 = rawMessages.slice(-10);
 
-    const history = last10.map((m: any) => ({
-      role: m.role === 'bot' ? 'model' : 'user',
-      parts: [{ text: m.content }],
-    }));
+    const validMessages = last10.filter(
+      (m: any) => typeof m.content === 'string' && m.content.trim().length > 0
+    );
+    const history: { role: string; parts: { text: string }[] }[] = [];
+    for (const m of validMessages) {
+      const role = m.role === 'bot' ? 'model' : 'user';
+      if (history.length > 0 && history[history.length - 1].role === role) continue;
+      history.push({ role, parts: [{ text: m.content.trim() }] });
+    }
+    if (history.length > 0 && history[0].role !== 'user') history.shift();
 
     const recentText = last10
       .map((m: any) => `${m.role === 'bot' ? 'Agente' : 'Cliente'}: ${m.content}`)

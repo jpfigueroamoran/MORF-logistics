@@ -76,12 +76,21 @@ const historyTrips = [
 // HELPERS
 // ═══════════════════════════════════════════
 
-function calcularAhorros(costoPorDia: number): { total: number; detalles: { id: string; dias: number; ahorro: number }[] } {
+function formatMXN(n: number) {
+  return n.toLocaleString('es-MX', { style: 'currency', currency: 'MXN', maximumFractionDigits: 0 });
+}
+
+// T2: Dynamic savings — uses real Entregado trips from Firestore
+function calcularAhorros(viajes: Viaje[], costoPorDia: number): { total: number; detalles: { id: string; dias: number; ahorro: number }[] } {
   const detalles: { id: string; dias: number; ahorro: number }[] = [];
-  for (const t of historyTrips) {
-    const entrega = new Date(t.fechaEntregaReal);
-    const vencimiento = new Date(t.fechaVencimientoDiasLibres);
-    const diffMs = vencimiento.getTime() - entrega.getTime();
+  for (const t of viajes) {
+    if (t.estatus !== 'Entregado') continue;
+    const fechaVenc = t.datosCartaPorte?.fechaVencimientoDiasLibres;
+    const fechaSalida = t.fechaSalidaReal;
+    if (!fechaVenc || !fechaSalida) continue;
+    const salida = new Date(fechaSalida);
+    const vencimiento = new Date(fechaVenc);
+    const diffMs = vencimiento.getTime() - salida.getTime();
     const dias = Math.floor(diffMs / (1000 * 60 * 60 * 24));
     if (dias > 0) {
       detalles.push({ id: t.id, dias, ahorro: dias * costoPorDia });
@@ -91,15 +100,31 @@ function calcularAhorros(costoPorDia: number): { total: number; detalles: { id: 
   return { total, detalles };
 }
 
-function formatMXN(n: number) {
-  return n.toLocaleString('es-MX', { style: 'currency', currency: 'MXN', maximumFractionDigits: 0 });
-}
-
 function diasLibresRestantes(viaje: Viaje): number | null {
   const fecha = viaje.datosCartaPorte?.fechaVencimientoDiasLibres;
   if (!fecha) return null;
   const venc = new Date(fecha);
   return Math.ceil((venc.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+}
+
+// T1: Returns urgency border/bg classes and a human-readable label for días libres expiry
+function getUrgencyColor(viaje: Viaje): { border: string; label: string } | null {
+  const fecha = viaje.datosCartaPorte?.fechaVencimientoDiasLibres;
+  if (!fecha) return null;
+  const msLeft = new Date(fecha).getTime() - Date.now();
+  const hoursLeft = msLeft / (1000 * 60 * 60);
+  if (hoursLeft < 0) {
+    return { border: 'border-2 border-red-500 animate-pulse bg-red-50', label: '🚨 Días libres vencidos — riesgo de demurrage' };
+  }
+  if (hoursLeft < 48) {
+    const h = Math.ceil(hoursLeft);
+    return { border: 'border-2 border-red-500 animate-pulse bg-red-50', label: `🚨 Vence en ${h}h — retira urgente` };
+  }
+  if (hoursLeft < 96) {
+    const d = Math.ceil(hoursLeft / 24);
+    return { border: 'border-2 border-yellow-400 bg-yellow-50', label: `⚠️ Vence en ${d} días — planifica retiro` };
+  }
+  return null;
 }
 
 // ═══════════════════════════════════════════
@@ -133,6 +158,8 @@ function DuracionSelector({ value, onChange }: { value: DuracionHoras; onChange:
 
 export default function DashboardPage() {
   const [trips, setTrips] = useState<Viaje[]>([]);
+  const [empresa, setEmpresa] = useState<string>('');
+  const [clienteUid, setClienteUid] = useState<string>('');
   const [isLoadingTrips, setIsLoadingTrips] = useState(true);
   const [costoPorDia, setCostoPorDia] = useState(3500);
   const [inputCosto, setInputCosto] = useState('3500');
@@ -160,6 +187,8 @@ export default function DashboardPage() {
     const result = await getMyViajes();
     if (result.success && result.data) {
       setTrips(result.data);
+      if (result.empresa) setEmpresa(result.empresa);
+      if (result.uid) setClienteUid(result.uid);
       const entries = await Promise.all(
         result.data.map(async t => {
           const { data } = await getInvitacionActiva(t.id);
@@ -227,7 +256,8 @@ export default function DashboardPage() {
     return h > 0 ? `${h}h ${m}m restantes` : `${m}m restantes`;
   };
 
-  const { total: ahorroTotal, detalles } = calcularAhorros(costoPorDia);
+  const { total: ahorroTotal, detalles } = calcularAhorros(trips, costoPorDia);
+  const activeTrips = trips.filter(t => t.estatus !== 'Entregado' && t.estatus !== 'Cancelado');
 
   const handleCartaPorteSuccess = (tripId: string) => {
     setTrips(prev =>
@@ -345,8 +375,8 @@ export default function DashboardPage() {
             </h1>
             <div className="flex items-center gap-4">
               <div className="hidden sm:block text-right">
-                <p className="text-sm font-semibold text-slate-900">Grupo Logístico Apex</p>
-                <p className="text-xs text-slate-500">ID Cliente: CLI-9938</p>
+                <p className="text-sm font-semibold text-slate-900">{empresa || 'Mi Empresa'}</p>
+                <p className="text-xs text-slate-500 font-mono">{clienteUid ? clienteUid.substring(0, 12) + '…' : '—'}</p>
               </div>
               <div className="w-10 h-10 rounded-full bg-purple-100 flex items-center justify-center border border-purple-200">
                 <Building className="w-5 h-5 text-purple-600" />
@@ -454,7 +484,10 @@ export default function DashboardPage() {
 
               {!showConfig && (
                 <div className="mt-4 text-sm text-slate-500 flex items-center gap-1">
-                  <span>Basado en {detalles.length} retiro(s) ágil(es)</span>
+                  {detalles.length > 0
+                    ? <span>Basado en {detalles.length} viaje(s) entregado(s) a tiempo</span>
+                    : <span className="text-slate-400 italic">Sin viajes entregados aún</span>
+                  }
                 </div>
               )}
             </div>
@@ -494,17 +527,18 @@ export default function DashboardPage() {
                     </div>
                   ))}
                 </div>
-              ) : trips.length === 0 ? (
+              ) : activeTrips.length === 0 ? (
                 <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center text-slate-400">
                   No hay viajes activos en este momento.
                 </div>
               ) : null}
-              {trips.map((trip) => {
+              {activeTrips.map((trip) => {
                 const needsCartaPorte = !trip.datosCartaPorte;
                 const diasLibres = diasLibresRestantes(trip);
+                const urgency = getUrgencyColor(trip);
 
                 return (
-                  <div key={trip.id} className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm hover:shadow-md transition-all group">
+                  <div key={trip.id} className={`rounded-2xl overflow-hidden shadow-sm transition-all group ${urgency ? urgency.border : 'bg-white border border-slate-200 hover:shadow-md'}`}>
                     <div className="p-6">
                       <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4 mb-6">
                         <div>
@@ -548,12 +582,11 @@ export default function DashboardPage() {
                           </div>
 
                           <div className="flex flex-col gap-3 pt-4 border-t border-slate-100">
-                            {diasLibres !== null && diasLibres <= 3 && (
-                              <div className={`flex items-center gap-2 text-sm font-medium px-3 py-1.5 rounded-lg ${diasLibres <= 0 ? 'bg-red-50 text-red-600' : 'bg-amber-50 text-amber-700'}`}>
+                            {/* T1 Semáforo — urgency label for accessibility (color alone is not enough) */}
+                            {urgency && (
+                              <div className={`flex items-center gap-2 text-sm font-semibold px-3 py-2 rounded-lg ${diasLibres !== null && diasLibres < 0 ? 'bg-red-100 text-red-700' : diasLibres !== null && diasLibres < 2 ? 'bg-red-50 text-red-600' : 'bg-yellow-50 text-amber-700'}`}>
                                 <AlertCircle className="w-4 h-4 shrink-0" />
-                                {diasLibres <= 0
-                                  ? 'Días libres vencidos — riesgo de demurrage'
-                                  : `${diasLibres}d hasta vencimiento de días libres`}
+                                {urgency.label}
                               </div>
                             )}
                           <div className="flex flex-col sm:flex-row justify-between items-center gap-4">
@@ -600,6 +633,30 @@ export default function DashboardPage() {
                             </div>
                           </div>
                           </div>
+
+                          {/* T3 Bóveda de Documentos */}
+                          {(trip.cartaPorteUrl || trip.datosCartaPorte?.facturaFileName) && (
+                            <div className="mt-4 pt-4 border-t border-slate-100">
+                              <p className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2.5">Documentación</p>
+                              <div className="flex flex-wrap gap-2">
+                                {trip.cartaPorteUrl && (
+                                  <a
+                                    href={trip.cartaPorteUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="flex items-center gap-1.5 px-3 py-1.5 bg-purple-50 border border-purple-200 text-purple-700 rounded-lg text-xs font-semibold hover:bg-purple-100 transition-colors"
+                                  >
+                                    <FileText className="w-3.5 h-3.5" /> Carta Porte
+                                  </a>
+                                )}
+                                {trip.datosCartaPorte?.facturaFileName && (
+                                  <span className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 border border-slate-200 text-slate-600 rounded-lg text-xs font-semibold">
+                                    <FileText className="w-3.5 h-3.5" /> {trip.datosCartaPorte.facturaFileName}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          )}
                         </>
                       )}
                     </div>
