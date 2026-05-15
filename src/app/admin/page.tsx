@@ -10,6 +10,7 @@ import {
   ArrowRight, LayoutDashboard, Truck, Briefcase, Send, MapPin, X, Eye, EyeOff, DollarSign, LogOut, RefreshCw, AlertTriangle, Plus,
 } from 'lucide-react';
 import { Toast, useToast } from '@/components/Toast';
+import NotificationBell from '@/components/NotificationBell';
 import Link from 'next/link';
 
 type ExpedienteEstatus = 'Pendiente' | 'Enviando' | 'Expediente Enviado' | 'Error';
@@ -588,6 +589,7 @@ export default function AdminPage() {
             <p className="text-slate-600">Pipeline de Ventas B2B, Viajes Activos y Directorio de Clientes.</p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            <NotificationBell variant="dark" />
             <Link
               href="/monitor"
               className="flex items-center gap-2 bg-white border border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50 px-4 py-2.5 rounded-full font-semibold transition-colors shadow-sm text-sm"
