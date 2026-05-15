@@ -25,7 +25,7 @@ export async function createSession(
     cookieStore.set('user_role', role, opts);
     cookieStore.set('user_uid', uid, opts);
 
-    const redirectTo = role === 'admin' || role === 'monitor' ? '/monitor' : '/dashboard';
+    const redirectTo = role === 'admin' ? '/admin' : role === 'monitor' ? '/monitor' : '/dashboard';
     return { success: true, role, redirectTo };
   } catch (error: any) {
     const msg = error?.message ?? String(error);

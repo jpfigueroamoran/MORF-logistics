@@ -4,8 +4,9 @@ import React, { useState, useEffect } from 'react';
 import { Truck, Clock, LayoutDashboard, LogOut, Menu, X, LifeBuoy } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { auth } from '@/lib/firebase';
+import { auth, db } from '@/lib/firebase';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
+import { doc, getDoc } from 'firebase/firestore';
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -14,10 +15,27 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const router = useRouter();
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
       if (user) {
-        // En una app real, sacarías el nombre de la empresa desde Firestore consultando users/user.uid
-        setUserName('Administrador');
+        try {
+          const userDocRef = doc(db, 'usuarios', user.uid);
+          const userDocSnap = await getDoc(userDocRef);
+          if (userDocSnap.exists()) {
+            const userData = userDocSnap.data();
+            if (userData.role === 'admin') {
+              router.push('/admin');
+            } else if (userData.role === 'monitor') {
+              router.push('/monitor');
+            } else {
+              setUserName(userData.nombre || 'Cliente');
+            }
+          } else {
+            setUserName('Cliente');
+          }
+        } catch (error) {
+          console.error("Error fetching user data:", error);
+          setUserName('Cliente');
+        }
       } else {
         router.push('/login');
       }

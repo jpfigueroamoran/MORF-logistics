@@ -18,21 +18,19 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       }
 
       try {
-        // Buscamos el perfil del usuario en la colección 'clientes' (o 'usuarios')
-        const userDocRef = doc(db, 'clientes', user.uid);
+        const userDocRef = doc(db, 'usuarios', user.uid);
         const userDocSnap = await getDoc(userDocRef);
 
         if (userDocSnap.exists()) {
           const userData = userDocSnap.data();
-          // Solo dejamos pasar si el campo 'rol' es admin o monitorista
-          if (userData.rol === 'admin' || userData.rol === 'monitorista') {
+          if (userData.role === 'admin') {
             setIsAuthorized(true);
+          } else if (userData.role === 'monitor') {
+            router.push('/monitor');
           } else {
-            // Si es un cliente normal, lo mandamos a su propia Torre de Control
             router.push('/dashboard');
           }
         } else {
-          // Si no existe el documento, asumimos que es cliente por defecto
           router.push('/dashboard');
         }
       } catch (error) {
