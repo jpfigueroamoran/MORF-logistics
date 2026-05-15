@@ -32,45 +32,10 @@ const monthlyVolume = [
   { name: 'Jun', contenedores: 50 },
 ];
 
-// Viajes históricos con datos para calcular KPI de ahorros
-const historyTrips = [
-  {
-    id: 'TRP-8450',
-    fecha: '10 May 2026',
-    ruta: 'Manzanillo → León',
-    config: 'Full',
-    status: 'Entregado a tiempo',
-    fechaEntregaReal: '2026-05-09',
-    fechaVencimientoDiasLibres: '2026-05-12',
-  },
-  {
-    id: 'TRP-8432',
-    fecha: '05 May 2026',
-    ruta: 'Lázaro Cárdenas → CDMX',
-    config: 'Sencillo',
-    status: 'Entregado a tiempo',
-    fechaEntregaReal: '2026-05-04',
-    fechaVencimientoDiasLibres: '2026-05-07',
-  },
-  {
-    id: 'TRP-8411',
-    fecha: '28 Abr 2026',
-    ruta: 'Manzanillo → Monterrey',
-    config: 'Full',
-    status: 'Entregado con retraso',
-    fechaEntregaReal: '2026-04-30',
-    fechaVencimientoDiasLibres: '2026-04-29',
-  },
-  {
-    id: 'TRP-8395',
-    fecha: '22 Abr 2026',
-    ruta: 'Lázaro Cárdenas → Querétaro',
-    config: 'Sencillo',
-    status: 'Entregado a tiempo',
-    fechaEntregaReal: '2026-04-21',
-    fechaVencimientoDiasLibres: '2026-04-24',
-  },
-];
+function formatFecha(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  return new Date(iso).toLocaleDateString('es-MX', { day: '2-digit', month: 'short', year: 'numeric' });
+}
 
 // ═══════════════════════════════════════════
 // HELPERS
@@ -699,80 +664,111 @@ export default function DashboardPage() {
           </section>
         </div>
 
-        {/* SECCIÓN 3: HISTORIAL */}
+        {/* SECCIÓN 3: HISTORIAL — viajes reales con estatus Entregado */}
         <section className="pt-4">
-          <div className="flex justify-between items-center mb-6">
-            <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-              <FileText className="w-5 h-5 text-slate-600" /> Historial y Documentación
-            </h2>
-            <span className="text-slate-400 text-sm">Últimos 4 viajes</span>
-          </div>
+          {(() => {
+            const historialViajes = trips.filter(t => t.estatus === 'Entregado');
+            return (
+              <>
+                <div className="flex justify-between items-center mb-6">
+                  <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+                    <FileText className="w-5 h-5 text-slate-600" /> Historial y Documentación
+                  </h2>
+                  <span className="text-slate-400 text-sm">{historialViajes.length} viaje{historialViajes.length !== 1 ? 's' : ''} entregado{historialViajes.length !== 1 ? 's' : ''}</span>
+                </div>
 
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200">
-                    <th className="py-4 px-6 text-xs font-semibold text-slate-500 uppercase tracking-wider">Viaje / Fecha</th>
-                    <th className="py-4 px-6 text-xs font-semibold text-slate-500 uppercase tracking-wider">Ruta</th>
-                    <th className="py-4 px-6 text-xs font-semibold text-slate-500 uppercase tracking-wider">Estatus</th>
-                    <th className="py-4 px-6 text-xs font-semibold text-slate-500 uppercase tracking-wider">Ahorro</th>
-                    <th className="py-4 px-6 text-xs font-semibold text-slate-500 uppercase tracking-wider text-right">Documentos</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {historyTrips.map((trip) => {
-                    const entrega = new Date(trip.fechaEntregaReal);
-                    const vencimiento = new Date(trip.fechaVencimientoDiasLibres);
-                    const dias = Math.floor((vencimiento.getTime() - entrega.getTime()) / (1000 * 60 * 60 * 24));
-                    const ahorro = dias > 0 ? dias * costoPorDia : 0;
-
-                    return (
-                      <tr key={trip.id} className="hover:bg-slate-50/50 transition-colors group">
-                        <td className="py-4 px-6">
-                          <p className="font-semibold text-slate-900">{trip.id}</p>
-                          <p className="text-sm text-slate-500">{trip.fecha}</p>
-                        </td>
-                        <td className="py-4 px-6">
-                          <p className="text-sm text-slate-700 font-medium">{trip.ruta}</p>
-                          <p className="text-xs text-slate-400 mt-0.5">{trip.config}</p>
-                        </td>
-                        <td className="py-4 px-6">
-                          <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium ${
-                            trip.status.includes('tiempo') ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'
-                          }`}>
-                            <div className={`w-1.5 h-1.5 rounded-full ${trip.status.includes('tiempo') ? 'bg-emerald-500' : 'bg-amber-500'}`} />
-                            {trip.status}
-                          </span>
-                        </td>
-                        <td className="py-4 px-6">
-                          {ahorro > 0 ? (
-                            <span className="text-emerald-600 font-semibold text-sm">{formatMXN(ahorro)}</span>
-                          ) : (
-                            <span className="text-slate-400 text-sm">—</span>
-                          )}
-                        </td>
-                        <td className="py-4 px-6">
-                          <div className="flex justify-end gap-2 opacity-80 group-hover:opacity-100 transition-opacity">
-                            <button disabled title="Próximamente" className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 border border-slate-200 text-slate-400 rounded-lg text-xs font-semibold cursor-not-allowed shadow-sm">
-                              <FileText className="w-3.5 h-3.5" /> Carta Porte
-                            </button>
-                            <button disabled title="Próximamente" className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 border border-slate-200 text-slate-400 rounded-lg text-xs font-semibold cursor-not-allowed shadow-sm">
-                              <Download className="w-3.5 h-3.5" /> POD
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="py-4 px-6 border-t border-slate-100 bg-slate-50 text-sm text-slate-500">
-              Mostrando {historyTrips.length} viajes completados más recientes
-            </div>
-          </div>
+                <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                  {historialViajes.length === 0 ? (
+                    <div className="py-12 text-center text-slate-400 text-sm">
+                      Aún no hay viajes entregados. Aparecerán aquí una vez completados.
+                    </div>
+                  ) : (
+                    <>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse">
+                          <thead>
+                            <tr className="bg-slate-50 border-b border-slate-200">
+                              <th className="py-4 px-6 text-xs font-semibold text-slate-500 uppercase tracking-wider">Viaje / Entrega</th>
+                              <th className="py-4 px-6 text-xs font-semibold text-slate-500 uppercase tracking-wider">Ruta</th>
+                              <th className="py-4 px-6 text-xs font-semibold text-slate-500 uppercase tracking-wider">Estatus</th>
+                              <th className="py-4 px-6 text-xs font-semibold text-slate-500 uppercase tracking-wider">Ahorro</th>
+                              <th className="py-4 px-6 text-xs font-semibold text-slate-500 uppercase tracking-wider text-right">Documentos</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {historialViajes.map((trip) => {
+                              const detalle = detalles.find(d => d.id === trip.id);
+                              const ahorro = detalle ? detalle.ahorro : 0;
+                              return (
+                                <tr key={trip.id} className="hover:bg-slate-50/50 transition-colors group">
+                                  <td className="py-4 px-6">
+                                    <p className="font-semibold text-slate-900">{trip.id}</p>
+                                    <p className="text-sm text-slate-500">{formatFecha(trip.fechaSalidaReal ?? trip.createdAt)}</p>
+                                  </td>
+                                  <td className="py-4 px-6">
+                                    <p className="text-sm text-slate-700 font-medium">{trip.origen} → {trip.destino}</p>
+                                    <p className="text-xs text-slate-400 mt-0.5">{trip.tipo} · {trip.contenedor}</p>
+                                  </td>
+                                  <td className="py-4 px-6">
+                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-emerald-50 text-emerald-700">
+                                      <div className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                                      Entregado
+                                    </span>
+                                  </td>
+                                  <td className="py-4 px-6">
+                                    {ahorro > 0 ? (
+                                      <span className="text-emerald-600 font-semibold text-sm">{formatMXN(ahorro)}</span>
+                                    ) : (
+                                      <span className="text-slate-400 text-sm">—</span>
+                                    )}
+                                  </td>
+                                  <td className="py-4 px-6">
+                                    <div className="flex justify-end gap-2 opacity-80 group-hover:opacity-100 transition-opacity">
+                                      {trip.cartaPorteUrl ? (
+                                        <a
+                                          href={trip.cartaPorteUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="flex items-center gap-1.5 px-3 py-1.5 bg-purple-50 border border-purple-200 text-purple-700 rounded-lg text-xs font-semibold hover:bg-purple-100 transition-colors"
+                                        >
+                                          <FileText className="w-3.5 h-3.5" /> Carta Porte
+                                        </a>
+                                      ) : (
+                                        <span className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 border border-slate-200 text-slate-300 rounded-lg text-xs font-semibold cursor-not-allowed">
+                                          <FileText className="w-3.5 h-3.5" /> Carta Porte
+                                        </span>
+                                      )}
+                                      {trip.podUrl ? (
+                                        <a
+                                          href={trip.podUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="flex items-center gap-1.5 px-3 py-1.5 bg-teal-50 border border-teal-200 text-teal-700 rounded-lg text-xs font-semibold hover:bg-teal-100 transition-colors"
+                                        >
+                                          <Download className="w-3.5 h-3.5" /> POD
+                                        </a>
+                                      ) : (
+                                        <span className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 border border-slate-200 text-slate-300 rounded-lg text-xs font-semibold cursor-not-allowed">
+                                          <Download className="w-3.5 h-3.5" /> POD
+                                        </span>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                      <div className="py-4 px-6 border-t border-slate-100 bg-slate-50 text-sm text-slate-500">
+                        Mostrando {historialViajes.length} viaje{historialViajes.length !== 1 ? 's' : ''} completado{historialViajes.length !== 1 ? 's' : ''}
+                      </div>
+                    </>
+                  )}
+                </div>
+              </>
+            );
+          })()}
         </section>
 
       </main>

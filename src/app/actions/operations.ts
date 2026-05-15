@@ -7,8 +7,8 @@ import { Resend } from 'resend';
 // ═══════════════════════════════════════════
 // TYPES & INTERFACES
 // ═══════════════════════════════════════════
-import { PRIMARY_CARRIER_ID, type UserRole } from '@/lib/tripConstants';
-export type { UserRole };
+import { PRIMARY_CARRIER_ID } from '@/lib/tripConstants';
+export type UserRole = 'admin' | 'administrativo' | 'cliente';
 
 // ── Lead desde Firestore (pipeline B2B) ──────────────────────────────────────
 export interface LeadProspecto {
@@ -33,6 +33,11 @@ export interface Nota {
 }
 
 export interface Viaje {
+  tarifaCotizada?: number;
+  costoTransporte?: number;
+  comisionMorf?: number;
+  estatusConciliacion?: string;
+  fechaCierreFinanciero?: string | null;
   id: string;
   clienteId: string;
   empresa?: string;
@@ -45,6 +50,7 @@ export interface Viaje {
   tipo: 'Sencillo' | 'Full';
   alerta?: string | null;
   cartaPorteUrl?: string | null;
+  podUrl?: string | null;
   cuentaEspejoUrl?: string | null;
   datosCartaPorte?: any;
   createdAt?: string | null;
@@ -68,10 +74,16 @@ function serializeViaje(id: string, data: FirebaseFirestore.DocumentData): Viaje
     tipo: data.tipo ?? 'Sencillo',
     alerta: data.alerta ?? null,
     cartaPorteUrl: data.cartaPorteUrl ?? null,
+    podUrl: data.podUrl ?? null,
     cuentaEspejoUrl: data.cuentaEspejoUrl ?? null,
     datosCartaPorte: data.datosCartaPorte ?? null,
     createdAt: toISO(data.createdAt),
     fechaSalidaReal: toISO(data.fechaSalidaReal),
+    tarifaCotizada: data.tarifaCotizada,
+    costoTransporte: data.costoTransporte,
+    comisionMorf: data.comisionMorf,
+    estatusConciliacion: data.estatusConciliacion,
+    fechaCierreFinanciero: toISO(data.fechaCierreFinanciero),
   };
 }
 
@@ -99,7 +111,13 @@ export async function getViajesActivos(userId: string, role: UserRole): Promise<
 
     const viajes: Viaje[] = [];
     snapshot.forEach(doc => {
-      viajes.push(serializeViaje(doc.id, doc.data()));
+      const v = serializeViaje(doc.id, doc.data());
+      if (role !== 'admin') {
+        delete v.tarifaCotizada;
+        delete v.costoTransporte;
+        delete v.comisionMorf;
+      }
+      viajes.push(v);
     });
 
     return { success: true, data: viajes };
@@ -160,7 +178,9 @@ export async function updateViajeStatus(
   eta: string,
   role: UserRole,
   progreso?: number,
-  alerta?: string | null
+  alerta?: string | null,
+  tarifaCotizada?: number,
+  costoTransporte?: number
 ): Promise<{ success: boolean; error?: string }> {
   if (role !== 'admin' && role !== 'administrativo') {
     return { success: false, error: 'No tienes permisos para realizar esta acción' };
@@ -193,6 +213,14 @@ export async function updateViajeStatus(
             update.ahorroGenerado = 0;
           }
         }
+        
+        if (tarifaCotizada !== undefined) update.tarifaCotizada = tarifaCotizada;
+        if (costoTransporte !== undefined) update.costoTransporte = costoTransporte;
+        const tarifa = tarifaCotizada ?? data?.tarifaCotizada ?? 0;
+        const costo = costoTransporte ?? data?.costoTransporte ?? 0;
+        update.comisionMorf = tarifa - costo;
+        update.fechaCierreFinanciero = admin.firestore.FieldValue.serverTimestamp();
+        update.estatusConciliacion = 'pendiente';
       }
     }
 
@@ -628,6 +656,7 @@ export interface ConversionStats {
   pendientes: number;
   tasaConversion: number;
   viajesEsteMes: number;
+  utilidadProyectada: number;
 }
 
 export async function getConversionStats(): Promise<{ success: boolean; data?: ConversionStats; error?: string }> {
@@ -653,12 +682,16 @@ export async function getConversionStats(): Promise<{ success: boolean; data?: C
       if (d.clienteId) convertidos++;
     });
 
-    // Count viajes created this month
+    // Count viajes created this month + sum utilidad proyectada (En Tránsito con comisionMorf)
     let viajesEsteMes = 0;
+    let utilidadProyectada = 0;
     viajesSnap.forEach(doc => {
       const d = doc.data();
       const createdAt = d.createdAt?.toDate?.() as Date | undefined;
       if (createdAt && createdAt >= startOfMonth) viajesEsteMes++;
+      if (d.estatus === 'En Tránsito' && typeof d.comisionMorf === 'number') {
+        utilidadProyectada += d.comisionMorf;
+      }
     });
 
     const pendientes = totalLeads - convertidos;
@@ -666,10 +699,60 @@ export async function getConversionStats(): Promise<{ success: boolean; data?: C
 
     return {
       success: true,
-      data: { totalLeads, convertidos, pendientes, tasaConversion, viajesEsteMes },
+      data: { totalLeads, convertidos, pendientes, tasaConversion, viajesEsteMes, utilidadProyectada },
     };
   } catch (error: any) {
     console.error('❌ Error getConversionStats:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+
+// ═══════════════════════════════════════════
+// CONCILIACIÓN DE COMISIONES
+// ═══════════════════════════════════════════
+
+export async function getViajesParaConciliacion(): Promise<{ success: boolean; data?: Viaje[]; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin') return { success: false, error: 'No autorizado' };
+
+  try {
+    const snap = await db.collection('viajes')
+      .where('estatus', '==', 'Entregado')
+      .where('estatusConciliacion', '==', 'pendiente')
+      .get();
+      
+    const viajes: Viaje[] = [];
+    snap.forEach(doc => viajes.push(serializeViaje(doc.id, doc.data())));
+    
+    return { success: true, data: viajes };
+  } catch (error: any) {
+    console.error('❌ Error getViajesParaConciliacion:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+export async function marcarComisionesSolicitadas(viajesIds: string[]): Promise<{ success: boolean; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin') return { success: false, error: 'No autorizado' };
+
+  if (!viajesIds || viajesIds.length === 0) return { success: true };
+
+  try {
+    const batch = db.batch();
+    viajesIds.forEach(id => {
+      const ref = db.collection('viajes').doc(id);
+      batch.update(ref, {
+        estatusConciliacion: 'solicitada',
+        updatedAt: admin.firestore.FieldValue.serverTimestamp()
+      });
+    });
+    await batch.commit();
+    return { success: true };
+  } catch (error: any) {
+    console.error('❌ Error marcarComisionesSolicitadas:', error);
     return { success: false, error: error.message };
   }
 }

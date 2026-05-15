@@ -55,6 +55,10 @@ export default function MonitorDashboard() {
   const [checklist, setChecklist] = useState<Record<string, boolean>>({});
   const allChecked = CHECKLIST_ITEMS.every(item => checklist[item.id]);
 
+  // Facturación
+  const [newTarifaCotizada, setNewTarifaCotizada] = useState(0);
+  const [newCostoTransporte, setNewCostoTransporte] = useState(0);
+
   // T2b: Incident modal
   const [incidentTrip, setIncidentTrip] = useState<Viaje | null>(null);
   const [incidentText, setIncidentText] = useState('');
@@ -112,6 +116,8 @@ export default function MonitorDashboard() {
       if (r.success && r.data) setNotas(r.data);
       setIsLoadingNotas(false);
     });
+    setNewTarifaCotizada(trip.tarifaCotizada ?? 0);
+    setNewCostoTransporte(trip.costoTransporte ?? 0);
     setGpsUrl('');
     setGpsUrlError(null);
     setTripStarted(trip.estatus === 'En Tránsito');
@@ -127,9 +133,17 @@ export default function MonitorDashboard() {
     setIsSaving(true);
     setSaveError(null);
 
+    if (newEstatus === 'Entregado' && (!newTarifaCotizada || !newCostoTransporte)) {
+      setSaveError('Para marcar como Entregado debes capturar la tarifa cotizada y el costo de transporte.');
+      setIsSaving(false);
+      return;
+    }
+
     const statusResult = await updateViajeStatus(
       selectedTrip.id, newEstatus, newEta, 'administrativo',
-      newProgreso, newAlerta.trim() || null
+      newProgreso, newAlerta.trim() || null,
+      newTarifaCotizada || undefined,
+      newCostoTransporte || undefined
     );
     if (!statusResult.success) {
       setSaveError(statusResult.error ?? 'Error al guardar');
@@ -604,6 +618,65 @@ export default function MonitorDashboard() {
                       />
                     </div>
                   </div>
+                </section>
+
+                {/* Datos de Facturación — obligatorios para marcar Entregado */}
+                <section>
+                  <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-4 flex items-center gap-2">
+                    <FileText className="w-4 h-4 text-amber-500" /> Datos de Facturación
+                    {newEstatus === 'Entregado' && (
+                      <span className="ml-auto text-[10px] font-bold text-amber-600 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+                        Requerido para Entregado
+                      </span>
+                    )}
+                  </h3>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 mb-1">
+                        Tarifa Cotizada <span className="text-slate-400">(MXN)</span>
+                      </label>
+                      <div className="relative">
+                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-sm font-bold">$</span>
+                        <input
+                          type="number"
+                          min={0}
+                          value={newTarifaCotizada || ''}
+                          onChange={e => setNewTarifaCotizada(Number(e.target.value))}
+                          placeholder="0"
+                          className={`w-full pl-7 pr-3 py-2 bg-white border rounded-lg text-sm text-slate-900 outline-none transition-all ${
+                            newEstatus === 'Entregado' && !newTarifaCotizada
+                              ? 'border-amber-400 focus:ring-2 focus:ring-amber-300'
+                              : 'border-slate-300 focus:ring-2 focus:ring-purple-500 focus:border-purple-500'
+                          }`}
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-600 mb-1">
+                        Costo Transporte <span className="text-slate-400">(MXN)</span>
+                      </label>
+                      <div className="relative">
+                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-sm font-bold">$</span>
+                        <input
+                          type="number"
+                          min={0}
+                          value={newCostoTransporte || ''}
+                          onChange={e => setNewCostoTransporte(Number(e.target.value))}
+                          placeholder="0"
+                          className={`w-full pl-7 pr-3 py-2 bg-white border rounded-lg text-sm text-slate-900 outline-none transition-all ${
+                            newEstatus === 'Entregado' && !newCostoTransporte
+                              ? 'border-amber-400 focus:ring-2 focus:ring-amber-300'
+                              : 'border-slate-300 focus:ring-2 focus:ring-purple-500 focus:border-purple-500'
+                          }`}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                  {newTarifaCotizada > 0 && newCostoTransporte > 0 && (
+                    <p className={`text-xs font-semibold mt-2 ${newTarifaCotizada - newCostoTransporte >= 0 ? 'text-emerald-600' : 'text-red-500'}`}>
+                      Utilidad MORF: ${(newTarifaCotizada - newCostoTransporte).toLocaleString('es-MX')} MXN
+                    </p>
+                  )}
                 </section>
 
                 {/* Control de Salida — with T2a checklist gate */}

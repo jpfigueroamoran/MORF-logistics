@@ -17,8 +17,8 @@ export function proxy(request: NextRequest) {
     return NextResponse.redirect(new URL('/monitor', request.url));
   }
 
-  // /monitor → admin o monitor
-  if (pathname.startsWith('/monitor') && role !== 'admin' && role !== 'monitor') {
+  // /monitor → admin o administrativo (o monitor por retrocompatibilidad)
+  if (pathname.startsWith('/monitor') && role !== 'admin' && role !== 'administrativo' && role !== 'monitor') {
     return NextResponse.redirect(new URL('/dashboard', request.url));
   }
 

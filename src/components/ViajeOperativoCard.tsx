@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useState } from 'react';
-import { updateViajeStatus, attachDocumentos, startTrip, Viaje, UserRole } from '@/app/actions/operations';
+import { updateViajeStatus, attachDocumentos, startTrip, Viaje } from '@/app/actions/operations';
+import { type UserRole } from '@/lib/tripConstants';
 import { FileText, Map, Loader2, CheckCircle, Save, Rocket, AlertCircle } from 'lucide-react';
 
 interface ViajeOperativoCardProps {

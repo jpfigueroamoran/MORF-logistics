@@ -1,11 +1,13 @@
 "use client";
 
 import React, { useState, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 import { provisionNewClient } from '@/app/actions/onboarding';
-import { sendExpedienteToCarrier, getAllViajesOperaciones, getUsuarios, createClienteDirecto, getLeadsFromFirestore, getConversionStats, type Viaje, type Usuario, type LeadProspecto, type ConversionStats } from '@/app/actions/operations';
+import { sendExpedienteToCarrier, getAllViajesOperaciones, getUsuarios, createClienteDirecto, getLeadsFromFirestore, getConversionStats, getViajesParaConciliacion, marcarComisionesSolicitadas, type Viaje, type Usuario, type LeadProspecto, type ConversionStats } from '@/app/actions/operations';
+import { clearSession } from '@/app/actions/session';
 import {
   CheckCircle2, UserPlus, Users, Search, Copy, Loader2,
-  ArrowRight, LayoutDashboard, Truck, Briefcase, Send, MapPin, X, Eye, EyeOff
+  ArrowRight, LayoutDashboard, Truck, Briefcase, Send, MapPin, X, Eye, EyeOff, DollarSign, LogOut
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -28,7 +30,19 @@ interface ViajeActivo {
 // ═══════════════════════════════════════════
 
 export default function AdminPage() {
-  const [activeTab, setActiveTab] = useState<'pipeline' | 'viajes' | 'clientes'>('pipeline');
+  const router = useRouter();
+  const [activeTab, setActiveTab] = useState<'pipeline' | 'viajes' | 'clientes' | 'conciliacion'>('pipeline');
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
+
+  const handleLogout = async () => {
+    setIsLoggingOut(true);
+    await clearSession();
+    router.push('/login');
+  };
+  const [comisiones, setComisiones] = useState<Viaje[]>([]);
+  const [isLoadingComisiones, setIsLoadingComisiones] = useState(false);
+  const [selectedComisiones, setSelectedComisiones] = useState<Set<string>>(new Set());
+  const [isSolicitando, setIsSolicitando] = useState(false);
 
   const [leads, setLeads] = useState<LeadProspecto[]>([]);
   const [isLoadingLeads, setIsLoadingLeads] = useState(false);
@@ -88,11 +102,47 @@ export default function AdminPage() {
         setIsLoadingClientes(false);
       });
     }
+    if (activeTab === 'conciliacion' && comisiones.length === 0) {
+      setIsLoadingComisiones(true);
+      getViajesParaConciliacion().then(result => {
+        if (result.success && result.data) setComisiones(result.data);
+        setIsLoadingComisiones(false);
+      });
+    }
   }, [activeTab]);
 
   const showNotification = (message: string, type: 'success' | 'error') => {
     setNotification({ message, type });
     setTimeout(() => setNotification(null), 5000);
+  };
+
+  const handleSolicitarComisiones = async () => {
+    if (selectedComisiones.size === 0) return;
+    setIsSolicitando(true);
+    const result = await marcarComisionesSolicitadas(Array.from(selectedComisiones));
+    if (result.success) {
+      showNotification('Comisiones marcadas como solicitadas.', 'success');
+      setComisiones(prev => prev.filter(v => !selectedComisiones.has(v.id)));
+      setSelectedComisiones(new Set());
+    } else {
+      showNotification(result.error || 'Error al solicitar.', 'error');
+    }
+    setIsSolicitando(false);
+  };
+  
+  const toggleComision = (id: string) => {
+    const newSet = new Set(selectedComisiones);
+    if (newSet.has(id)) newSet.delete(id);
+    else newSet.add(id);
+    setSelectedComisiones(newSet);
+  };
+  
+  const toggleAllComisiones = () => {
+    if (selectedComisiones.size === comisiones.length) {
+      setSelectedComisiones(new Set());
+    } else {
+      setSelectedComisiones(new Set(comisiones.map(v => v.id)));
+    }
   };
 
   const handleConvertirLead = async (lead: LeadProspecto) => {
@@ -311,9 +361,25 @@ export default function AdminPage() {
             <h1 className="font-montserrat font-extrabold text-3xl text-slate-900 mb-2">Administración General</h1>
             <p className="text-slate-600">Pipeline de Ventas B2B, Viajes Activos y Directorio de Clientes.</p>
           </div>
-          <Link href="/monitor" className="bg-slate-900 text-white px-5 py-2.5 rounded-full font-semibold hover:bg-black transition-colors shadow-sm text-sm shrink-0 flex items-center gap-2">
-            <LayoutDashboard className="w-4 h-4" /> Centro de Despacho
-          </Link>
+          <div className="flex items-center gap-2 shrink-0">
+            <Link
+              href="/monitor"
+              className="flex items-center gap-2 bg-white border border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50 px-4 py-2.5 rounded-full font-semibold transition-colors shadow-sm text-sm"
+            >
+              <LayoutDashboard className="w-4 h-4" /> Centro de Despacho
+            </Link>
+            <button
+              onClick={handleLogout}
+              disabled={isLoggingOut}
+              className="flex items-center gap-2 bg-slate-900 hover:bg-red-600 disabled:bg-slate-400 text-white px-4 py-2.5 rounded-full font-semibold transition-colors shadow-sm text-sm"
+              title="Cerrar sesión"
+            >
+              {isLoggingOut
+                ? <Loader2 className="w-4 h-4 animate-spin" />
+                : <LogOut className="w-4 h-4" />}
+              <span className="hidden sm:inline">{isLoggingOut ? 'Saliendo...' : 'Cerrar sesión'}</span>
+            </button>
+          </div>
         </div>
 
         {/* TABS */}
@@ -323,6 +389,7 @@ export default function AdminPage() {
               { key: 'pipeline', icon: Briefcase, label: 'Bandeja B2B' },
               { key: 'viajes',   icon: Truck,    label: 'Viajes Activos' },
               { key: 'clientes', icon: Users,     label: 'Directorio' },
+              { key: 'conciliacion', icon: DollarSign, label: 'Conciliación' },
             ] as const
           ).map(({ key, icon: Icon, label }) => (
             <button
@@ -343,7 +410,7 @@ export default function AdminPage() {
 
             {/* Conversion Report KPI Banner */}
             {conversionStats ? (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
                 <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5">
                   <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1">Total Leads</p>
                   <p className="text-3xl font-bold text-slate-900">{conversionStats.totalLeads}</p>
@@ -364,10 +431,19 @@ export default function AdminPage() {
                   <p className="text-3xl font-bold text-teal-600">{conversionStats.viajesEsteMes}</p>
                   <p className="text-xs text-teal-400 mt-1">Operaciones reales</p>
                 </div>
+                <div className="bg-white rounded-2xl border border-amber-200 shadow-sm p-5">
+                  <p className="text-xs font-semibold text-amber-500 uppercase tracking-wider mb-1">Utilidad Proyectada</p>
+                  <p className="text-2xl font-bold text-amber-600">
+                    {conversionStats.utilidadProyectada > 0
+                      ? `$${Math.round(conversionStats.utilidadProyectada / 1000)}k`
+                      : '—'}
+                  </p>
+                  <p className="text-xs text-amber-400 mt-1">En Tránsito · MORF</p>
+                </div>
               </div>
             ) : isLoadingLeads ? (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-                {[1,2,3,4].map(i => (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
+                {[1,2,3,4,5].map(i => (
                   <div key={i} className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 animate-pulse">
                     <div className="h-3 bg-slate-200 rounded w-1/2 mb-3" />
                     <div className="h-8 bg-slate-200 rounded w-2/3" />
@@ -602,6 +678,74 @@ export default function AdminPage() {
           </div>
         )}
 
+      
+        {/* TAB 4: CONCILIACIÓN */}
+        {activeTab === 'conciliacion' && (
+          <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
+            <div className="bg-white rounded-3xl shadow-sm border border-slate-200 p-8">
+              <div className="flex items-center justify-between mb-6 border-b border-slate-100 pb-4">
+                <h2 className="font-montserrat font-bold text-xl text-slate-800 flex items-center gap-2">
+                  <DollarSign className="w-6 h-6 text-[#7C3AED]" /> Conciliación de Comisiones
+                </h2>
+                {selectedComisiones.size > 0 && (
+                  <button
+                    onClick={handleSolicitarComisiones}
+                    disabled={isSolicitando}
+                    className="bg-[#7C3AED] hover:bg-[#6D28D9] disabled:bg-slate-300 text-white font-semibold py-2 px-4 rounded-xl transition-all shadow-md flex items-center gap-2 text-sm"
+                  >
+                    {isSolicitando ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                    Marcar Solicitada ({selectedComisiones.size})
+                  </button>
+                )}
+              </div>
+
+              {isLoadingComisiones ? (
+                <div className="animate-pulse space-y-3 py-4">
+                  {[1, 2, 3].map(i => <div key={i} className="h-10 bg-slate-50 rounded-lg" />)}
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-slate-500 text-xs uppercase tracking-wider">
+                        <th className="pb-3 w-10">
+                          <input type="checkbox" checked={selectedComisiones.size === comisiones.length && comisiones.length > 0} onChange={toggleAllComisiones} className="rounded border-slate-300 text-[#7C3AED] focus:ring-[#7C3AED]" />
+                        </th>
+                        <th className="pb-3 font-semibold">ID Viaje</th>
+                        <th className="pb-3 font-semibold">Cliente</th>
+                        <th className="pb-3 font-semibold">Fecha Cierre</th>
+                        <th className="pb-3 font-semibold text-right">Tarifa ($)</th>
+                        <th className="pb-3 font-semibold text-right">Costo ($)</th>
+                        <th className="pb-3 font-semibold text-right text-[#7C3AED]">Comisión</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {comisiones.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="py-8 text-center text-slate-400">No hay comisiones pendientes de conciliar.</td>
+                        </tr>
+                      ) : (
+                        comisiones.map(v => (
+                          <tr key={v.id} className="border-b border-slate-100 last:border-0 hover:bg-slate-50 transition-colors">
+                            <td className="py-4">
+                              <input type="checkbox" checked={selectedComisiones.has(v.id)} onChange={() => toggleComision(v.id)} className="rounded border-slate-300 text-[#7C3AED] focus:ring-[#7C3AED]" />
+                            </td>
+                            <td className="py-4 font-mono text-xs font-bold text-slate-700 bg-slate-100 px-2 rounded w-max">{v.id}</td>
+                            <td className="py-4 font-bold text-slate-800">{v.empresa || v.clienteId}</td>
+                            <td className="py-4 text-slate-600 text-sm">{v.fechaCierreFinanciero ? new Date(v.fechaCierreFinanciero).toLocaleDateString() : '—'}</td>
+                            <td className="py-4 text-right font-medium text-slate-600">{(v.tarifaCotizada || 0).toLocaleString('es-MX')}</td>
+                            <td className="py-4 text-right font-medium text-slate-600">{(v.costoTransporte || 0).toLocaleString('es-MX')}</td>
+                            <td className="py-4 text-right font-bold text-[#7C3AED]">{(v.comisionMorf || 0).toLocaleString('es-MX')}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
