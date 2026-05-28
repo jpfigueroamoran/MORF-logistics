@@ -40,13 +40,68 @@ export interface CitaTerminal {
   notas?: string;
 }
 
+export interface DatosUnidad {
+  placa: string;
+  numeroEconomico?: string;
+  tipoUnidad?: string;
+  nombreChofer: string;
+  telefonoChofer?: string;
+}
+
+export interface DatosAduanales {
+  pedimento?: string;
+  agenteAduanal?: string;
+  tipoOperacion?: string;
+  sellosFisicos?: string;
+}
+
+export interface RegistroETA {
+  fechaCambio: string;
+  etaAnterior: string;
+  etaNueva: string;
+  autor: string;
+}
+
+export interface DatosPago {
+  estatusPago: string;
+  metodoPago?: string;
+  referenciaPago?: string;
+  montoPagado?: number;
+  fechaPago?: string | null;
+}
+
+export interface SeguroCarga {
+  numeroPoliza: string;
+  aseguradora: string;
+  montoAsegurado: number;
+  vigencia: string;
+}
+
+export interface FirmaEntrega {
+  receptor: string;
+  timestamp: string;
+  confirmadoPorCliente: boolean;
+}
+
 export interface Viaje {
+  // Financiero
   tarifaCotizada?: number;
   costoTransporte?: number;
   comisionMorf?: number;
   estatusConciliacion?: string;
   fechaCierreFinanciero?: string | null;
+  ahorroGenerado?: number | null;
+  costosDemoras?: number | null;
+  costosAdicionales?: number | null;
+  // Pago
+  estatusPago?: string | null;
+  metodoPago?: string | null;
+  referenciaPago?: string | null;
+  montoPagado?: number | null;
+  fechaPago?: string | null;
+  // Core
   id: string;
+  carrierId?: string;
   clienteId: string;
   empresa?: string;
   origen: string;
@@ -58,10 +113,48 @@ export interface Viaje {
   eta: string;
   tipo: 'Sencillo' | 'Full';
   alerta?: string | null;
+  // Documentos
   cartaPorteUrl?: string | null;
   podUrl?: string | null;
   cuentaEspejoUrl?: string | null;
   datosCartaPorte?: any;
+  // Unidad y chofer
+  unidad?: DatosUnidad | null;
+  datosAduanales?: DatosAduanales | null;
+  // ETA tracking
+  etaOriginal?: string | null;
+  historialETA?: RegistroETA[];
+  duracionRealMinutos?: number | null;
+  cumplioETA?: boolean | null;
+  fechaEntregaReal?: string | null;
+  // POD extendido
+  podFotos?: string[];
+  // Peso real vs. declarado
+  pesoReal?: number | null;
+  diferenciaPeso?: number | null;
+  // Seguro de carga
+  seguro?: SeguroCarga | null;
+  // Intentos de entrega
+  intentosEntrega?: number;
+  motivoNoEntrega?: string | null;
+  // NPS post-entrega
+  calificacionCliente?: number | null;
+  comentarioCliente?: string | null;
+  // Documentos por tipo de operación
+  documentosRecibidos?: string[];
+  // Dwell time en terminal
+  fechaArriboTerminal?: string | null;
+  fechaSalidaTerminal?: string | null;
+  dwellTimeHoras?: number | null;
+  // KM y costo por KM
+  kmRuta?: number | null;
+  costoPorKm?: number | null;
+  // P&L real por viaje
+  margenReal?: number | null;
+  margenRealPct?: number | null;
+  // Firma de entrega por cliente
+  firmaEntrega?: FirmaEntrega | null;
+  // Otros
   aceptadoPorCliente?: boolean;
   citaTerminal?: CitaTerminal | null;
   createdAt?: string | null;
@@ -69,11 +162,22 @@ export interface Viaje {
 }
 
 // Convierte Firestore Timestamps a ISO string para poder serializar al cliente
-function serializeViaje(id: string, data: FirebaseFirestore.DocumentData): Viaje {
+function serializeViaje(id: string, data: Record<string, any>): Viaje {
   const toISO = (v: any): string | null =>
-    v && typeof v.toDate === 'function' ? v.toDate().toISOString() : null;
+    v && typeof v.toDate === 'function' ? v.toDate().toISOString() : (typeof v === 'string' ? v : null);
+
+  const historialETA: RegistroETA[] = Array.isArray(data.historialETA)
+    ? data.historialETA.map((h: any) => ({
+        fechaCambio: h.fechaCambio ?? '',
+        etaAnterior: h.etaAnterior ?? '',
+        etaNueva: h.etaNueva ?? '',
+        autor: h.autor ?? '',
+      }))
+    : [];
+
   return {
     id,
+    carrierId: data.carrierId ?? undefined,
     clienteId: data.clienteId ?? '',
     empresa: data.empresa,
     origen: data.origen ?? '',
@@ -93,11 +197,57 @@ function serializeViaje(id: string, data: FirebaseFirestore.DocumentData): Viaje
     citaTerminal: data.citaTerminal ?? null,
     createdAt: toISO(data.createdAt),
     fechaSalidaReal: toISO(data.fechaSalidaReal),
+    fechaEntregaReal: toISO(data.fechaEntregaReal),
+    // Financiero
     tarifaCotizada: data.tarifaCotizada,
     costoTransporte: data.costoTransporte,
     comisionMorf: data.comisionMorf,
+    ahorroGenerado: data.ahorroGenerado ?? null,
+    costosDemoras: data.costosDemoras ?? null,
+    costosAdicionales: data.costosAdicionales ?? null,
     estatusConciliacion: data.estatusConciliacion,
     fechaCierreFinanciero: toISO(data.fechaCierreFinanciero),
+    // Pago
+    estatusPago: data.estatusPago ?? null,
+    metodoPago: data.metodoPago ?? null,
+    referenciaPago: data.referenciaPago ?? null,
+    montoPagado: data.montoPagado ?? null,
+    fechaPago: toISO(data.fechaPago),
+    // Unidad y chofer
+    unidad: data.unidad ?? null,
+    datosAduanales: data.datosAduanales ?? null,
+    // ETA tracking
+    etaOriginal: data.etaOriginal ?? null,
+    historialETA,
+    duracionRealMinutos: data.duracionRealMinutos ?? null,
+    cumplioETA: data.cumplioETA ?? null,
+    // POD
+    podFotos: Array.isArray(data.podFotos) ? data.podFotos : [],
+    // Peso
+    pesoReal: data.pesoReal ?? null,
+    diferenciaPeso: data.diferenciaPeso ?? null,
+    // Seguro
+    seguro: data.seguro ?? null,
+    // Intentos entrega
+    intentosEntrega: data.intentosEntrega ?? 0,
+    motivoNoEntrega: data.motivoNoEntrega ?? null,
+    // NPS
+    calificacionCliente: data.calificacionCliente ?? null,
+    comentarioCliente: data.comentarioCliente ?? null,
+    // Documentos
+    documentosRecibidos: Array.isArray(data.documentosRecibidos) ? data.documentosRecibidos : [],
+    // Dwell time
+    fechaArriboTerminal: toISO(data.fechaArriboTerminal),
+    fechaSalidaTerminal: toISO(data.fechaSalidaTerminal),
+    dwellTimeHoras: data.dwellTimeHoras ?? null,
+    // KM
+    kmRuta: data.kmRuta ?? null,
+    costoPorKm: data.costoPorKm ?? null,
+    // P&L
+    margenReal: data.margenReal ?? null,
+    margenRealPct: data.margenRealPct ?? null,
+    // Firma entrega
+    firmaEntrega: data.firmaEntrega ?? null,
   };
 }
 
@@ -209,32 +359,103 @@ export async function updateViajeStatus(
     if (progreso !== undefined) update.progreso = Math.min(100, Math.max(0, progreso));
     if (alerta !== undefined) update.alerta = alerta;
 
+    // Trackear cambio de ETA si es diferente al valor actual
+    const viajeSnapshotForETA = await db.collection('viajes').doc(viajeId).get();
+    const viajeDataForETA = viajeSnapshotForETA.data();
+    if (viajeDataForETA) {
+      const etaActual = viajeDataForETA.eta ?? '';
+      if (!viajeDataForETA.etaOriginal && eta && eta !== 'Por confirmar') {
+        update.etaOriginal = eta;
+      }
+      if (etaActual && eta && etaActual !== eta && etaActual !== 'Por confirmar') {
+        const entrada: Record<string, string> = {
+          fechaCambio: new Date().toISOString(),
+          etaAnterior: etaActual,
+          etaNueva: eta,
+          autor: role,
+        };
+        update.historialETA = admin.firestore.FieldValue.arrayUnion(entrada);
+      }
+      // Dwell time: cuando el viaje llega a "Liberado" calcular horas desde arriboTerminal
+      if (nuevoEstatus === 'Liberado') {
+        const arriboMs = viajeDataForETA.fechaArriboTerminal?.toDate?.()?.getTime?.();
+        if (arriboMs) {
+          update.dwellTimeHoras = Math.round((Date.now() - arriboMs) / 3600000 * 10) / 10;
+          update.fechaSalidaTerminal = admin.firestore.FieldValue.serverTimestamp();
+        }
+      }
+    }
+
     if (nuevoEstatus === 'Entregado') {
-      const viajeDoc = await db.collection('viajes').doc(viajeId).get();
+      const viajeDoc = viajeSnapshotForETA;
       if (viajeDoc.exists) {
         const data = viajeDoc.data();
+        const ahora = Date.now();
         update.fechaEntregaReal = admin.firestore.FieldValue.serverTimestamp();
-        
+
+        // Duración real: fechaSalidaReal → ahora
+        const fechaSalida = data?.fechaSalidaReal?.toDate?.()?.getTime?.();
+        if (fechaSalida) {
+          update.duracionRealMinutos = Math.round((ahora - fechaSalida) / 60000);
+        }
+
+        // Cumplimiento de ETA (tolerancia 2 horas)
+        const etaRef = data?.etaOriginal ?? eta;
+        if (etaRef && etaRef !== 'Por confirmar') {
+          const etaMs = new Date(etaRef).getTime();
+          update.cumplioETA = ahora <= etaMs + 1000 * 60 * 60 * 2;
+        }
+
+        // Score de transportista
+        if (data?.carrierId && update.cumplioETA !== undefined) {
+          try {
+            const carrierRef = db.collection('transportistas').doc(data.carrierId);
+            await db.runTransaction(async (t) => {
+              const carrierDoc = await t.get(carrierRef);
+              if (carrierDoc.exists) {
+                const cdata = carrierDoc.data()!;
+                const total = (cdata.total_viajes || 0) + 1;
+                const atiempo = (cdata.viajes_a_tiempo || 0) + (update.cumplioETA ? 1 : 0);
+                const rating = Number(((atiempo / total) * 5).toFixed(1));
+                t.update(carrierRef, { total_viajes: total, viajes_a_tiempo: atiempo, rating_promedio: rating });
+              } else {
+                t.set(carrierRef, {
+                  nombre: data.carrierId,
+                  total_viajes: 1,
+                  viajes_a_tiempo: update.cumplioETA ? 1 : 0,
+                  rating_promedio: update.cumplioETA ? 5 : 0,
+                });
+              }
+            });
+          } catch(e) { console.error('Error calificacion transportista', e); }
+        }
+
+        // Ahorro por días libres
         const fechaVencimiento = data?.datosCartaPorte?.fechaVencimientoDiasLibres;
         if (fechaVencimiento) {
           const vencimiento = new Date(fechaVencimiento).getTime();
-          const entregaReal = Date.now();
-          const diffMs = vencimiento - entregaReal;
+          const diffMs = vencimiento - ahora;
           const dias = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-          if (dias > 0) {
-            update.ahorroGenerado = dias * 3500;
-          } else {
-            update.ahorroGenerado = 0;
-          }
+          update.ahorroGenerado = dias > 0 ? dias * 3500 : 0;
         }
-        
+
         if (tarifaCotizada !== undefined) update.tarifaCotizada = tarifaCotizada;
         if (costoTransporte !== undefined) update.costoTransporte = costoTransporte;
         const tarifa = tarifaCotizada ?? data?.tarifaCotizada ?? 0;
         const costo = costoTransporte ?? data?.costoTransporte ?? 0;
         update.comisionMorf = tarifa - costo;
+        const demOrig = data?.costosDemoras ?? 0;
+        const adiOrig = data?.costosAdicionales ?? 0;
+        update.margenReal = tarifa - costo - demOrig - adiOrig;
+        update.margenRealPct = tarifa > 0 ? Math.round(((tarifa - costo - demOrig - adiOrig) / tarifa) * 1000) / 10 : null;
         update.fechaCierreFinanciero = admin.firestore.FieldValue.serverTimestamp();
         update.estatusConciliacion = 'pendiente';
+        update.estatusPago = 'Pendiente';
+        // Costo por KM
+        const km = data?.kmRuta;
+        if (km && km > 0 && costo > 0) {
+          update.costoPorKm = Math.round((costo / km) * 100) / 100;
+        }
       }
     }
 
@@ -247,10 +468,16 @@ export async function updateViajeStatus(
         const clienteId = viajeSnap.data()?.clienteId as string | undefined;
         if (clienteId) {
           const mensajes: Record<string, string> = {
-            'Cargado': `Tu contenedor ha sido cargado en terminal — viaje ${viajeId}`,
-            'Liberado': `Tu contenedor fue liberado por aduana — viaje ${viajeId}. ¡Inicia Ruta pronto!`,
-            'Iniciando Ruta': `Tu carga ya está en camino — viaje ${viajeId}`,
-            'Entregado': `Entrega confirmada para el viaje ${viajeId}. ¡Gracias!`,
+            'Documentación Recibida': `Recibimos tu documentación para el viaje ${viajeId}. Estamos coordinando el despacho.`,
+            'Cita Registrada': `Cita de terminal registrada para el viaje ${viajeId}. Te notificaremos cuando el contenedor sea cargado.`,
+            'En espera de carga': `Tu contenedor está en terminal esperando carga — viaje ${viajeId}.`,
+            'Cargado': `✅ Tu contenedor ha sido cargado en terminal — viaje ${viajeId}.`,
+            'Camino a Recinto Fiscal': `Tu contenedor está camino al recinto fiscal para despacho aduanero — viaje ${viajeId}.`,
+            'Liberado': `🎉 Tu contenedor fue liberado por aduana — viaje ${viajeId}. El transporte iniciará en breve.`,
+            'Iniciando Ruta': `🚛 Tu carga ya está en camino — viaje ${viajeId}.`,
+            'Excepción de Entrega': `⚠️ Excepción en la entrega del viaje ${viajeId}. El equipo de MORF está atendiendo la situación.`,
+            'Entregado': `✅ Entrega confirmada para el viaje ${viajeId}. Por favor confirma la recepción en tu portal.`,
+            'Cancelado': `El viaje ${viajeId} ha sido cancelado. Contacta a MORF Logistics para más información.`,
           };
           await sendNotification(clienteId, {
             mensaje: mensajes[nuevoEstatus] ?? `Tu viaje ${viajeId} avanzó a: ${nuevoEstatus}`,
@@ -281,13 +508,19 @@ export async function startTrip(
     const viajeRef = db.collection('viajes').doc(viajeId);
     const viajeDoc = await viajeRef.get();
 
-    await viajeRef.update({
+    const etaActual = viajeDoc.data()?.eta ?? '';
+    const updateData: Record<string, any> = {
       estatus: 'Iniciando Ruta',
       cuentaEspejoUrl: trackingUrl,
       carrierId: PRIMARY_CARRIER_ID,
       fechaSalidaReal: admin.firestore.FieldValue.serverTimestamp(),
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-    });
+    };
+    // Guardar ETA original si aún no existe
+    if (!viajeDoc.data()?.etaOriginal && etaActual && etaActual !== 'Por confirmar') {
+      updateData.etaOriginal = etaActual;
+    }
+    await viajeRef.update(updateData);
 
     // Buscar el email del cliente en la colección usuarios
     const clienteId = viajeDoc.data()?.clienteId as string | undefined;
@@ -451,6 +684,9 @@ export interface Usuario {
   email: string;
   nombre: string;
   role: UserRole;
+  telefono?: string;
+  diasPromedioPago?: number | null;
+  totalPagos?: number | null;
 }
 
 export async function createClienteDirecto(
@@ -506,6 +742,9 @@ export async function getUsuarios(): Promise<{ success: boolean; data?: Usuario[
         email: d.email ?? '',
         nombre: d.nombre ?? '',
         role: (d.role ?? 'cliente') as UserRole,
+        telefono: d.telefono ?? undefined,
+        diasPromedioPago: d.diasPromedioPago ?? null,
+        totalPagos: d.totalPagos ?? null,
       });
     });
     return { success: true, data: usuarios };
@@ -647,6 +886,50 @@ export async function reportarIncidente(
 
     return { success: true };
   } catch (error: any) {
+    return { success: false, error: error.message };
+  }
+}
+
+export async function reportTripException(
+  viajeId: string,
+  razon: string
+): Promise<{ success: boolean; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin' && role !== 'administrativo') {
+    return { success: false, error: 'No autorizado' };
+  }
+
+  try {
+    const uid = cookieStore.get('user_uid')?.value;
+    let autor = role === 'admin' ? 'Admin' : 'Administrativo';
+    if (uid) {
+      try {
+        const userDoc = await db.collection('usuarios').doc(uid).get();
+        if (userDoc.exists) autor = userDoc.data()?.nombre ?? autor;
+      } catch { /* fallback */ }
+    }
+
+    const viajeRef = db.collection('viajes').doc(viajeId);
+    
+    const textoIncidencia = `EXCEPCIÓN DE ENTREGA: ${razon}`;
+    
+    await Promise.all([
+      viajeRef.collection('bitacora').add({
+        texto: `🚨 INCIDENTE [${autor}]: ${textoIncidencia}`,
+        autor,
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      }),
+      viajeRef.update({
+        estatus: 'Excepción de Entrega',
+        alerta: textoIncidencia,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      })
+    ]);
+
+    return { success: true };
+  } catch (error: any) {
+    console.error('❌ Error reportTripException:', error);
     return { success: false, error: error.message };
   }
 }
@@ -998,6 +1281,890 @@ export async function asignarCitaTerminal(
     return { success: true };
   } catch (error: any) {
     console.error('❌ Error asignarCitaTerminal:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+// ═══════════════════════════════════════════
+// DESPACHO — UNIDAD, CHOFER Y ADUANAS
+// ═══════════════════════════════════════════
+
+export async function registrarDatosDespacho(
+  viajeId: string,
+  unidad: DatosUnidad,
+  datosAduanales: DatosAduanales
+): Promise<{ success: boolean; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin' && role !== 'administrativo') {
+    return { success: false, error: 'No autorizado' };
+  }
+  try {
+    await db.collection('viajes').doc(viajeId).update({
+      unidad,
+      datosAduanales,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    return { success: true };
+  } catch (error: any) {
+    console.error('❌ Error registrarDatosDespacho:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+// ═══════════════════════════════════════════
+// INCIDENTE ESTRUCTURADO
+// ═══════════════════════════════════════════
+
+export async function registrarIncidenteEstructurado(
+  viajeId: string,
+  tipo: string,
+  descripcion: string,
+  minutosRetraso: number,
+  etaActual: string,
+  progreso: number
+): Promise<{ success: boolean; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  const uid = cookieStore.get('user_uid')?.value;
+  if (role !== 'admin' && role !== 'administrativo') {
+    return { success: false, error: 'No autorizado' };
+  }
+  try {
+    let autor = role === 'admin' ? 'Admin' : 'Administrativo';
+    if (uid) {
+      try {
+        const userDoc = await db.collection('usuarios').doc(uid).get();
+        if (userDoc.exists) autor = userDoc.data()?.nombre ?? autor;
+      } catch { /* fallback */ }
+    }
+
+    const textoCompleto = `[${tipo}] ${descripcion}${minutosRetraso > 0 ? ` — Retraso estimado: ${minutosRetraso} min` : ''}`;
+    const viajeRef = db.collection('viajes').doc(viajeId);
+
+    // Ajustar ETA si hay retraso
+    let nuevaEta = etaActual;
+    if (minutosRetraso > 0 && etaActual && etaActual !== 'Por confirmar') {
+      const etaMs = new Date(etaActual).getTime();
+      if (!isNaN(etaMs)) {
+        nuevaEta = new Date(etaMs + minutosRetraso * 60000).toISOString();
+      }
+    }
+
+    await Promise.all([
+      viajeRef.collection('bitacora').add({
+        texto: `🚨 INCIDENTE [${autor}]: ${textoCompleto}`,
+        autor,
+        tipoIncidente: tipo,
+        minutosRetraso,
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      }),
+      viajeRef.update({
+        alerta: textoCompleto,
+        eta: nuevaEta,
+        progreso: Math.min(100, Math.max(0, progreso)),
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      }),
+    ]);
+    return { success: true };
+  } catch (error: any) {
+    console.error('❌ Error registrarIncidenteEstructurado:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+// ═══════════════════════════════════════════
+// CICLO DE PAGO
+// ═══════════════════════════════════════════
+
+export async function actualizarPago(
+  viajeId: string,
+  datos: DatosPago
+): Promise<{ success: boolean; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin') return { success: false, error: 'No autorizado' };
+
+  try {
+    const update: Record<string, any> = {
+      estatusPago: datos.estatusPago,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    };
+    if (datos.metodoPago !== undefined) update.metodoPago = datos.metodoPago;
+    if (datos.referenciaPago !== undefined) update.referenciaPago = datos.referenciaPago;
+    if (datos.montoPagado !== undefined) update.montoPagado = datos.montoPagado;
+    if (datos.fechaPago !== undefined) update.fechaPago = datos.fechaPago;
+
+    if (datos.estatusPago === 'Pagado') {
+      update.estatusConciliacion = 'pagada';
+    }
+
+    await db.collection('viajes').doc(viajeId).update(update);
+
+    // Actualizar score de comportamiento de pago del cliente
+    if (datos.estatusPago === 'Pagado' && datos.fechaPago) {
+      try {
+        const viajeDoc = await db.collection('viajes').doc(viajeId).get();
+        const clienteId = viajeDoc.data()?.clienteId as string | undefined;
+        const cierreTs = viajeDoc.data()?.fechaCierreFinanciero?.toDate?.() as Date | undefined;
+        if (clienteId && cierreTs) {
+          const diasPago = Math.round(
+            (new Date(datos.fechaPago).getTime() - cierreTs.getTime()) / 86400000
+          );
+          await actualizarScoreCliente(clienteId, Math.max(0, diasPago));
+        }
+      } catch { /* no bloquear */ }
+    }
+
+    return { success: true };
+  } catch (error: any) {
+    console.error('❌ Error actualizarPago:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+// ═══════════════════════════════════════════
+// COSTOS ADICIONALES Y DEMORAS
+// ═══════════════════════════════════════════
+
+export async function actualizarCostosAdicionales(
+  viajeId: string,
+  costosDemoras: number,
+  costosAdicionales: number
+): Promise<{ success: boolean; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin') return { success: false, error: 'No autorizado' };
+
+  try {
+    const viajeDoc = await db.collection('viajes').doc(viajeId).get();
+    const data = viajeDoc.data();
+    const tarifa = data?.tarifaCotizada ?? 0;
+    const costo = data?.costoTransporte ?? 0;
+    const comision = tarifa - costo - costosDemoras - costosAdicionales;
+
+    await db.collection('viajes').doc(viajeId).update({
+      costosDemoras,
+      costosAdicionales,
+      comisionMorf: comision,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    return { success: true };
+  } catch (error: any) {
+    console.error('❌ Error actualizarCostosAdicionales:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+// ═══════════════════════════════════════════
+// POD — PRUEBA DE ENTREGA
+// ═══════════════════════════════════════════
+
+export async function registrarPOD(
+  viajeId: string,
+  podUrl: string
+): Promise<{ success: boolean; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin' && role !== 'administrativo') {
+    return { success: false, error: 'No autorizado' };
+  }
+  try {
+    await db.collection('viajes').doc(viajeId).update({
+      podUrl,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    return { success: true };
+  } catch (error: any) {
+    console.error('❌ Error registrarPOD:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+// ═══════════════════════════════════════════
+// POD FOTOS (array)
+// ═══════════════════════════════════════════
+
+export async function agregarFotoPOD(
+  viajeId: string,
+  fotoUrl: string
+): Promise<{ success: boolean; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin' && role !== 'administrativo') return { success: false, error: 'No autorizado' };
+  try {
+    await db.collection('viajes').doc(viajeId).update({
+      podFotos: admin.firestore.FieldValue.arrayUnion(fotoUrl),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    return { success: true };
+  } catch (error: any) {
+    return { success: false, error: error.message };
+  }
+}
+
+export async function eliminarFotoPOD(
+  viajeId: string,
+  fotoUrl: string
+): Promise<{ success: boolean; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin' && role !== 'administrativo') return { success: false, error: 'No autorizado' };
+  try {
+    await db.collection('viajes').doc(viajeId).update({
+      podFotos: admin.firestore.FieldValue.arrayRemove(fotoUrl),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    return { success: true };
+  } catch (error: any) {
+    return { success: false, error: error.message };
+  }
+}
+
+// ═══════════════════════════════════════════
+// PESO REAL VS. DECLARADO
+// ═══════════════════════════════════════════
+
+export async function actualizarPesoReal(
+  viajeId: string,
+  pesoReal: number
+): Promise<{ success: boolean; diferenciaPeso?: number; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin' && role !== 'administrativo') return { success: false, error: 'No autorizado' };
+  try {
+    const doc = await db.collection('viajes').doc(viajeId).get();
+    const pesoDeclarado = doc.data()?.datosCartaPorte?.carga?.pesoBruto ?? 0;
+    const diferenciaPeso = pesoReal - pesoDeclarado;
+    await db.collection('viajes').doc(viajeId).update({
+      pesoReal,
+      diferenciaPeso,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    return { success: true, diferenciaPeso };
+  } catch (error: any) {
+    return { success: false, error: error.message };
+  }
+}
+
+// ═══════════════════════════════════════════
+// SEGURO DE CARGA
+// ═══════════════════════════════════════════
+
+export async function actualizarSeguro(
+  viajeId: string,
+  seguro: SeguroCarga
+): Promise<{ success: boolean; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin' && role !== 'administrativo') return { success: false, error: 'No autorizado' };
+  try {
+    await db.collection('viajes').doc(viajeId).update({
+      seguro,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    return { success: true };
+  } catch (error: any) {
+    return { success: false, error: error.message };
+  }
+}
+
+// ═══════════════════════════════════════════
+// INTENTOS DE ENTREGA
+// ═══════════════════════════════════════════
+
+export async function registrarIntentoEntrega(
+  viajeId: string,
+  motivo: string
+): Promise<{ success: boolean; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  const uid = cookieStore.get('user_uid')?.value;
+  if (role !== 'admin' && role !== 'administrativo') return { success: false, error: 'No autorizado' };
+  try {
+    let autor = role === 'admin' ? 'Admin' : 'Administrativo';
+    if (uid) {
+      try {
+        const u = await db.collection('usuarios').doc(uid).get();
+        if (u.exists) autor = u.data()?.nombre ?? autor;
+      } catch { /* fallback */ }
+    }
+    const viajeRef = db.collection('viajes').doc(viajeId);
+    await Promise.all([
+      viajeRef.update({
+        intentosEntrega: admin.firestore.FieldValue.increment(1),
+        motivoNoEntrega: motivo,
+        estatus: 'Excepción de Entrega',
+        alerta: `Intento fallido: ${motivo}`,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      }),
+      viajeRef.collection('bitacora').add({
+        texto: `📦 INTENTO FALLIDO [${autor}]: ${motivo}`,
+        autor,
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      }),
+    ]);
+    return { success: true };
+  } catch (error: any) {
+    return { success: false, error: error.message };
+  }
+}
+
+// ═══════════════════════════════════════════
+// NPS POST-ENTREGA (cliente)
+// ═══════════════════════════════════════════
+
+export async function submitNPS(
+  viajeId: string,
+  calificacion: number,
+  comentario?: string
+): Promise<{ success: boolean; error?: string }> {
+  const cookieStore = await cookies();
+  const uid = cookieStore.get('user_uid')?.value;
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (!uid || role !== 'cliente') return { success: false, error: 'No autorizado' };
+  try {
+    const viajeDoc = await db.collection('viajes').doc(viajeId).get();
+    if (!viajeDoc.exists || viajeDoc.data()?.clienteId !== uid) {
+      return { success: false, error: 'No autorizado para este viaje' };
+    }
+    await db.collection('viajes').doc(viajeId).update({
+      calificacionCliente: Math.min(5, Math.max(1, calificacion)),
+      comentarioCliente: comentario ?? null,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    return { success: true };
+  } catch (error: any) {
+    return { success: false, error: error.message };
+  }
+}
+
+// ═══════════════════════════════════════════
+// DOCUMENTOS POR TIPO DE OPERACIÓN
+// ═══════════════════════════════════════════
+
+export async function toggleDocumentoRecibido(
+  viajeId: string,
+  documento: string,
+  recibido: boolean
+): Promise<{ success: boolean; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin' && role !== 'administrativo') return { success: false, error: 'No autorizado' };
+  try {
+    await db.collection('viajes').doc(viajeId).update({
+      documentosRecibidos: recibido
+        ? admin.firestore.FieldValue.arrayUnion(documento)
+        : admin.firestore.FieldValue.arrayRemove(documento),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    return { success: true };
+  } catch (error: any) {
+    return { success: false, error: error.message };
+  }
+}
+
+// ═══════════════════════════════════════════
+// DWELL TIME — ARRIBO A TERMINAL
+// ═══════════════════════════════════════════
+
+export async function registrarArriboTerminal(
+  viajeId: string
+): Promise<{ success: boolean; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin' && role !== 'administrativo') return { success: false, error: 'No autorizado' };
+  try {
+    await db.collection('viajes').doc(viajeId).update({
+      fechaArriboTerminal: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    return { success: true };
+  } catch (error: any) {
+    return { success: false, error: error.message };
+  }
+}
+
+// ═══════════════════════════════════════════
+// KM DE RUTA
+// ═══════════════════════════════════════════
+
+export async function actualizarKmRuta(
+  viajeId: string,
+  kmRuta: number
+): Promise<{ success: boolean; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin' && role !== 'administrativo') return { success: false, error: 'No autorizado' };
+  try {
+    const doc = await db.collection('viajes').doc(viajeId).get();
+    const costo = doc.data()?.costoTransporte ?? 0;
+    const costoPorKm = kmRuta > 0 && costo > 0
+      ? Math.round((costo / kmRuta) * 100) / 100
+      : null;
+    await db.collection('viajes').doc(viajeId).update({
+      kmRuta,
+      ...(costoPorKm !== null ? { costoPorKm } : {}),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    return { success: true };
+  } catch (error: any) {
+    return { success: false, error: error.message };
+  }
+}
+
+// ═══════════════════════════════════════════
+// SCORE CLIENTE — actualiza diasPromedioPago en usuarios
+// ═══════════════════════════════════════════
+
+// ═══════════════════════════════════════════
+// NPS STATS (admin)
+// ═══════════════════════════════════════════
+
+export interface NPSClienteStat {
+  clienteId: string;
+  empresa: string;
+  totalCalificados: number;
+  promedioNPS: number;
+}
+
+export async function getNPSStats(): Promise<{ success: boolean; data?: NPSClienteStat[]; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin') return { success: false, error: 'No autorizado' };
+
+  try {
+    const snap = await db.collection('viajes')
+      .where('estatus', '==', 'Entregado')
+      .get();
+
+    const map: Record<string, { empresa: string; sum: number; count: number }> = {};
+    snap.forEach(doc => {
+      const d = doc.data();
+      if (typeof d.calificacionCliente !== 'number') return;
+      const cid = d.clienteId as string;
+      if (!map[cid]) map[cid] = { empresa: d.empresa ?? cid, sum: 0, count: 0 };
+      map[cid].sum += d.calificacionCliente;
+      map[cid].count += 1;
+    });
+
+    const data: NPSClienteStat[] = Object.entries(map).map(([clienteId, v]) => ({
+      clienteId,
+      empresa: v.empresa,
+      totalCalificados: v.count,
+      promedioNPS: Math.round((v.sum / v.count) * 10) / 10,
+    }));
+
+    return { success: true, data };
+  } catch (error: any) {
+    return { success: false, error: error.message };
+  }
+}
+
+export async function actualizarScoreCliente(
+  clienteId: string,
+  diasPago: number
+): Promise<void> {
+  try {
+    const usuarioRef = db.collection('usuarios').doc(clienteId);
+    await db.runTransaction(async (t) => {
+      const doc = await t.get(usuarioRef);
+      if (!doc.exists) return;
+      const data = doc.data()!;
+      const totalPagos = (data.totalPagos ?? 0) + 1;
+      const sumaDias = (data.sumaDiasPago ?? 0) + diasPago;
+      const diasPromedioPago = Math.round(sumaDias / totalPagos);
+      t.update(usuarioRef, { totalPagos, sumaDiasPago: sumaDias, diasPromedioPago });
+    });
+  } catch (e) {
+    console.error('Error actualizarScoreCliente:', e);
+  }
+}
+
+// ═══════════════════════════════════════════
+// KPI STATS (admin)
+// ═══════════════════════════════════════════
+
+export interface KPIStats {
+  totalViajes: number;
+  totalEntregados: number;
+  totalActivos: number;
+  etaCumplidas: number;
+  etaTotal: number;
+  pctETACumplida: number;
+  dwellTimePromedio: number | null;
+  npsPromedio: number | null;
+  npsTotal: number;
+  npsDistribucion: number[];
+  margenPromedioMXN: number | null;
+  margenPromedioPct: number | null;
+  totalComisionMorf: number;
+  costoPorKmPromedio: number | null;
+  totalIntentosFallidos: number;
+  viajesPorMes: { mes: string; total: number; entregados: number }[];
+}
+
+export async function getKPIStats(): Promise<{ success: boolean; data?: KPIStats; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin') return { success: false, error: 'No autorizado' };
+
+  try {
+    const snap = await db.collection('viajes').get();
+    const now = new Date();
+
+    let totalViajes = 0;
+    let totalEntregados = 0;
+    let totalActivos = 0;
+    let etaCumplidas = 0;
+    let etaTotal = 0;
+    let dwellSum = 0;
+    let dwellCount = 0;
+    let npsSum = 0;
+    let npsTotal = 0;
+    const npsDistribucion = [0, 0, 0, 0, 0];
+    let margenSum = 0;
+    let margenPctSum = 0;
+    let margenCount = 0;
+    let totalComisionMorf = 0;
+    let kmSum = 0;
+    let kmCount = 0;
+    let totalIntentosFallidos = 0;
+    const viajesPorMesMap: Record<string, { total: number; entregados: number }> = {};
+
+    snap.forEach(doc => {
+      const d = doc.data();
+      totalViajes++;
+
+      if (d.estatus === 'Entregado') {
+        totalEntregados++;
+      } else if (d.estatus !== 'Cancelado') {
+        totalActivos++;
+      }
+
+      if (typeof d.cumplioETA === 'boolean') {
+        etaTotal++;
+        if (d.cumplioETA) etaCumplidas++;
+      }
+
+      if (typeof d.dwellTimeHoras === 'number') {
+        dwellSum += d.dwellTimeHoras;
+        dwellCount++;
+      }
+
+      if (typeof d.calificacionCliente === 'number') {
+        npsSum += d.calificacionCliente;
+        npsTotal++;
+        npsDistribucion[d.calificacionCliente - 1]++;
+      }
+
+      if (typeof d.margenReal === 'number') {
+        margenSum += d.margenReal;
+        margenCount++;
+      }
+      if (typeof d.margenRealPct === 'number') {
+        margenPctSum += d.margenRealPct;
+      }
+
+      if (typeof d.comisionMorf === 'number') {
+        totalComisionMorf += d.comisionMorf;
+      }
+
+      if (typeof d.costoPorKm === 'number') {
+        kmSum += d.costoPorKm;
+        kmCount++;
+      }
+
+      if (typeof d.intentosEntrega === 'number' && d.intentosEntrega > 0) {
+        totalIntentosFallidos += d.intentosEntrega;
+      }
+
+      // Agregar a meses (últimos 6 meses)
+      const createdAt: Date | undefined = d.createdAt?.toDate?.();
+      if (createdAt) {
+        const diff = (now.getFullYear() - createdAt.getFullYear()) * 12 + (now.getMonth() - createdAt.getMonth());
+        if (diff >= 0 && diff < 6) {
+          const mesKey = createdAt.toLocaleDateString('es-MX', { month: 'short', year: '2-digit' });
+          if (!viajesPorMesMap[mesKey]) viajesPorMesMap[mesKey] = { total: 0, entregados: 0 };
+          viajesPorMesMap[mesKey].total++;
+          if (d.estatus === 'Entregado') viajesPorMesMap[mesKey].entregados++;
+        }
+      }
+    });
+
+    const viajesPorMes = Object.entries(viajesPorMesMap)
+      .map(([mes, v]) => ({ mes, total: v.total, entregados: v.entregados }))
+      .reverse();
+
+    return {
+      success: true,
+      data: {
+        totalViajes,
+        totalEntregados,
+        totalActivos,
+        etaCumplidas,
+        etaTotal,
+        pctETACumplida: etaTotal > 0 ? Math.round((etaCumplidas / etaTotal) * 100) : 0,
+        dwellTimePromedio: dwellCount > 0 ? Math.round((dwellSum / dwellCount) * 10) / 10 : null,
+        npsPromedio: npsTotal > 0 ? Math.round((npsSum / npsTotal) * 10) / 10 : null,
+        npsTotal,
+        npsDistribucion,
+        margenPromedioMXN: margenCount > 0 ? Math.round(margenSum / margenCount) : null,
+        margenPromedioPct: margenCount > 0 ? Math.round((margenPctSum / margenCount) * 10) / 10 : null,
+        totalComisionMorf: Math.round(totalComisionMorf),
+        costoPorKmPromedio: kmCount > 0 ? Math.round((kmSum / kmCount) * 100) / 100 : null,
+        totalIntentosFallidos,
+        viajesPorMes,
+      },
+    };
+  } catch (error: any) {
+    console.error('❌ Error getKPIStats:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+// ═══════════════════════════════════════════
+// ALERTA DE INACTIVIDAD DE VIAJES
+// ═══════════════════════════════════════════
+
+const INACTIVITY_THRESHOLDS: Record<string, number> = {
+  'Cita Registrada': 24,
+  'En espera de carga': 12,
+  'Cargado': 8,
+  'Camino a Recinto Fiscal': 8,
+  'Liberado': 6,
+  'Iniciando Ruta': 4,
+  'Excepción de Entrega': 2,
+};
+
+export interface ViajeInactivo {
+  id: string;
+  empresa: string;
+  estatus: string;
+  horasSinActualizar: number;
+  umbralHoras: number;
+}
+
+export async function checkViajesInactivos(): Promise<{ success: boolean; data?: ViajeInactivo[]; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin' && role !== 'administrativo') return { success: false, error: 'No autorizado' };
+
+  try {
+    const statusesToCheck = Object.keys(INACTIVITY_THRESHOLDS);
+    const snap = await db.collection('viajes')
+      .where('estatus', 'in', statusesToCheck)
+      .get();
+
+    const now = Date.now();
+    const inactivos: ViajeInactivo[] = [];
+
+    snap.forEach(doc => {
+      const d = doc.data();
+      const updatedAt = d.updatedAt?.toDate?.()?.getTime?.() ?? d.createdAt?.toDate?.()?.getTime?.() ?? 0;
+      if (!updatedAt) return;
+
+      const horasSin = Math.round(((now - updatedAt) / 3600000) * 10) / 10;
+      const umbral = INACTIVITY_THRESHOLDS[d.estatus] ?? 24;
+
+      if (horasSin >= umbral) {
+        inactivos.push({
+          id: doc.id,
+          empresa: d.empresa ?? d.clienteId ?? '—',
+          estatus: d.estatus,
+          horasSinActualizar: horasSin,
+          umbralHoras: umbral,
+        });
+      }
+    });
+
+    return { success: true, data: inactivos };
+  } catch (error: any) {
+    console.error('❌ Error checkViajesInactivos:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+// ═══════════════════════════════════════════
+// PLANTILLAS DE VIAJE
+// ═══════════════════════════════════════════
+
+export interface PlantillaViaje {
+  id: string;
+  nombre: string;
+  clienteId: string;
+  empresa: string;
+  origen: string;
+  destino: string;
+  tipo: 'Full' | 'Sencillo';
+}
+
+export async function guardarPlantilla(
+  plantilla: Omit<PlantillaViaje, 'id'>
+): Promise<{ success: boolean; id?: string; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin' && role !== 'administrativo') return { success: false, error: 'No autorizado' };
+
+  try {
+    const ref = await db.collection('plantillas_viaje').add({
+      ...plantilla,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    return { success: true, id: ref.id };
+  } catch (error: any) {
+    return { success: false, error: error.message };
+  }
+}
+
+export async function getPlantillas(): Promise<{ success: boolean; data?: PlantillaViaje[]; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin' && role !== 'administrativo') return { success: false, error: 'No autorizado' };
+
+  try {
+    const snap = await db.collection('plantillas_viaje').orderBy('createdAt', 'desc').get();
+    const data: PlantillaViaje[] = snap.docs.map(doc => {
+      const d = doc.data();
+      return {
+        id: doc.id,
+        nombre: d.nombre ?? '',
+        clienteId: d.clienteId ?? '',
+        empresa: d.empresa ?? '',
+        origen: d.origen ?? '',
+        destino: d.destino ?? '',
+        tipo: d.tipo ?? 'Sencillo',
+      };
+    });
+    return { success: true, data };
+  } catch (error: any) {
+    return { success: false, error: error.message };
+  }
+}
+
+export async function eliminarPlantilla(id: string): Promise<{ success: boolean; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (role !== 'admin' && role !== 'administrativo') return { success: false, error: 'No autorizado' };
+
+  try {
+    await db.collection('plantillas_viaje').doc(id).delete();
+    return { success: true };
+  } catch (error: any) {
+    return { success: false, error: error.message };
+  }
+}
+
+// ═══════════════════════════════════════════
+// CONFIRMACIÓN DE RECEPCIÓN (cliente)
+// ═══════════════════════════════════════════
+
+export async function confirmarRecepcion(
+  viajeId: string,
+  receptor: string
+): Promise<{ success: boolean; error?: string }> {
+  const cookieStore = await cookies();
+  const uid = cookieStore.get('user_uid')?.value;
+  const role = cookieStore.get('user_role')?.value as UserRole | undefined;
+  if (!uid || role !== 'cliente') return { success: false, error: 'No autorizado' };
+
+  try {
+    const viajeDoc = await db.collection('viajes').doc(viajeId).get();
+    if (!viajeDoc.exists) return { success: false, error: 'Viaje no encontrado' };
+    if (viajeDoc.data()?.clienteId !== uid) return { success: false, error: 'No autorizado' };
+    if (viajeDoc.data()?.estatus !== 'Entregado') return { success: false, error: 'El viaje aún no está marcado como entregado' };
+
+    const firma: FirmaEntrega = {
+      receptor: receptor.trim(),
+      timestamp: new Date().toISOString(),
+      confirmadoPorCliente: true,
+    };
+
+    await db.collection('viajes').doc(viajeId).update({
+      firmaEntrega: firma,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    // Notificar a admins
+    await notifyAdmins({
+      mensaje: `Cliente confirmó recepción del viaje ${viajeId}. Receptor: ${receptor.trim()}`,
+      tipo: 'exito',
+      viajeId,
+    }).catch(() => {});
+
+    return { success: true };
+  } catch (error: any) {
+    console.error('❌ Error confirmarRecepcion:', error);
+    return { success: false, error: error.message };
+  }
+}
+
+export interface PortalOrderPayload {
+  cotizacion: {
+    origen: string;
+    destino: string;
+    peso: number;
+    configuracion: string;
+    precio: number;
+    puerto: string;
+    terminal: string;
+  };
+  cartaPorte: {
+    remitente: { razonSocial: string; rfc: string; cp: string; direccion: string };
+    destinatario: { razonSocial: string; rfc: string; cp: string; direccion: string };
+    mercancia: { descripcion: string; valor: string };
+  };
+  pago: {
+    metodo: string;
+    referencia: string;
+    montoPagado: number;
+  };
+  clienteId?: string; // Podría no estar logueado
+}
+
+export async function createViajeFromPortal(
+  payload: PortalOrderPayload
+): Promise<{ success: boolean; viajeId?: string; error?: string }> {
+  try {
+    const db = admin.firestore();
+    
+    // 1. Crear el viaje con la información estructurada
+    const viajeData: any = {
+      clienteId: payload.clienteId || 'GUEST_PORTAL',
+      empresa: payload.cartaPorte.remitente.razonSocial || 'Cliente Portal V2',
+      origen: payload.cotizacion.origen,
+      destino: payload.cotizacion.destino,
+      tipo: payload.cotizacion.configuracion === 'full' ? 'Full' : 'Sencillo',
+      contenedor: 'Por asignar',
+      estatus: 'Documentación Recibida',
+      progreso: 0,
+      eta: 'Por confirmar',
+      carrierId: PRIMARY_CARRIER_ID,
+      tarifaCotizada: payload.cotizacion.precio,
+      alerta: `✅ Pago de $${payload.pago.montoPagado} recibido vía ${payload.pago.metodo}`,
+      
+      datosCartaPorte: {
+        origen: payload.cartaPorte.remitente,
+        destino: payload.cartaPorte.destinatario,
+        mercancia: payload.cartaPorte.mercancia
+      },
+      
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    };
+
+    const docRef = await db.collection('viajes').add(viajeData);
+
+    // 2. Crear entrada en la bitácora
+    await docRef.collection('bitacora').add({
+      texto: `✅ Viaje creado automáticamente desde el Portal de Clientes. Referencia de pago: ${payload.pago.referencia}.`,
+      autor: 'Sistema Portal',
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    return { success: true, viajeId: docRef.id };
+  } catch (error: any) {
+    console.error('❌ Error createViajeFromPortal:', error);
     return { success: false, error: error.message };
   }
 }

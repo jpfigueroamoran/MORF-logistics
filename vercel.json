@@ -1,0 +1,12 @@
+{
+  "crons": [
+    {
+      "path": "/api/check-inactivity",
+      "schedule": "0 8 * * *"
+    },
+    {
+      "path": "/api/remind-docs",
+      "schedule": "0 10 * * *"
+    }
+  ]
+}

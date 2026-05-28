@@ -18,6 +18,7 @@ export interface InvitacionData {
   horas: DuracionHoras;
   expiresAt: string;
   activo: boolean;
+  tipo?: 'agente' | 'transportista';
 }
 
 export async function createInvitacion(
@@ -143,6 +144,135 @@ export async function getInvitacionActiva(
   return {};
 }
 
+export async function createInvitacionTransportista(
+  viajeId: string,
+  emailTransportista: string,
+  nombreTransportista: string
+): Promise<{ success: boolean; token?: string; error?: string }> {
+  const cookieStore = await cookies();
+  const role = cookieStore.get('user_role')?.value;
+  if (role !== 'admin' && role !== 'administrativo') return { success: false, error: 'No autorizado' };
+
+  const viajeDoc = await db.collection('viajes').doc(viajeId).get();
+  if (!viajeDoc.exists) return { success: false, error: 'Viaje no encontrado' };
+
+  // Revocar token anterior de tipo transportista para este viaje
+  const existing = await db.collection('invitaciones')
+    .where('viajeId', '==', viajeId)
+    .where('tipo', '==', 'transportista')
+    .where('activo', '==', true)
+    .get();
+
+  if (!existing.empty) {
+    const batch = db.batch();
+    existing.forEach(doc => batch.update(doc.ref, { activo: false }));
+    await batch.commit();
+  }
+
+  const token = crypto.randomBytes(24).toString('hex');
+  const expiresAt = new Date(Date.now() + 168 * 3600000); // 7 días
+
+  await db.collection('invitaciones').add({
+    token,
+    viajeId,
+    clienteId: viajeDoc.data()?.clienteId ?? '',
+    emailDestino: emailTransportista,
+    nombreAgencia: nombreTransportista,
+    tipo: 'transportista',
+    horas: 168,
+    expiresAt: admin.firestore.Timestamp.fromDate(expiresAt),
+    creadoAt: admin.firestore.FieldValue.serverTimestamp(),
+    activo: true,
+  });
+
+  const v = viajeDoc.data()!;
+  const baseUrl = process.env.NEXT_PUBLIC_APP_URL ?? 'https://morf-logistics.vercel.app';
+  const portalUrl = `${baseUrl}/portal/${token}`;
+
+  try {
+    await resend.emails.send({
+      from: 'MORF Logistics <operaciones@morf.mx>',
+      to: [emailTransportista],
+      subject: `📋 Expediente de embarque — ${v.contenedor ?? viajeId}`,
+      html: `<!DOCTYPE html><html><head><meta charset="utf-8"/></head><body style="font-family:sans-serif;background:#f8fafc;margin:0;padding:32px;">
+        <div style="max-width:600px;margin:0 auto;background:white;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(0,0,0,0.08);">
+          <div style="background:#0f172a;padding:28px 32px;">
+            <span style="color:white;font-weight:800;font-size:22px;">MORF</span>
+            <span style="color:#94a3b8;font-weight:400;font-size:18px;margin-left:8px;">Logistics</span>
+          </div>
+          <div style="padding:32px;">
+            <h2 style="color:#0f172a;margin:0 0 8px;">Expediente de Embarque Asignado</h2>
+            <p style="color:#475569;margin:0 0 24px;">${nombreTransportista}, tienes acceso al expediente completo de este embarque.</p>
+            <div style="background:#f1f5f9;border-radius:12px;padding:20px;margin-bottom:24px;">
+              <table style="width:100%;border-collapse:collapse;">
+                <tr>
+                  <td style="padding:6px 0;"><p style="margin:0;font-size:11px;color:#94a3b8;text-transform:uppercase;">Contenedor</p><p style="margin:4px 0 0;font-weight:700;color:#0f172a;">${v.contenedor ?? '—'}</p></td>
+                  <td style="padding:6px 0;"><p style="margin:0;font-size:11px;color:#94a3b8;text-transform:uppercase;">Estatus</p><p style="margin:4px 0 0;font-weight:700;color:#0f172a;">${v.estatus}</p></td>
+                </tr>
+                <tr>
+                  <td style="padding:6px 0;"><p style="margin:0;font-size:11px;color:#94a3b8;text-transform:uppercase;">Origen</p><p style="margin:4px 0 0;color:#475569;">${v.origen}</p></td>
+                  <td style="padding:6px 0;"><p style="margin:0;font-size:11px;color:#94a3b8;text-transform:uppercase;">Destino</p><p style="margin:4px 0 0;color:#475569;">${v.destino}</p></td>
+                </tr>
+              </table>
+            </div>
+            <p style="color:#475569;font-size:14px;margin-bottom:16px;">Desde este portal podrás revisar toda la documentación, ver los datos aduanales y <strong>confirmar la entrega</strong> una vez que la mercancía llegue a su destino.</p>
+            <a href="${portalUrl}" style="display:block;background:#0f172a;color:white;text-align:center;padding:14px 24px;border-radius:10px;font-weight:700;font-size:16px;text-decoration:none;margin-bottom:20px;">Abrir Expediente →</a>
+            <p style="color:#94a3b8;font-size:13px;text-align:center;margin:0;">Acceso válido por 7 días. No compartir con terceros.</p>
+          </div>
+        </div>
+      </body></html>`,
+    });
+  } catch { /* email no bloquea */ }
+
+  return { success: true, token };
+}
+
+export async function confirmarEntregaTransportista(
+  token: string,
+  receptor: string,
+  observaciones?: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const snap = await db.collection('invitaciones')
+      .where('token', '==', token)
+      .where('activo', '==', true)
+      .where('tipo', '==', 'transportista')
+      .limit(1)
+      .get();
+
+    if (snap.empty) return { success: false, error: 'Token inválido o expirado' };
+
+    const inv = snap.docs[0].data();
+    if (inv.expiresAt.toDate() < new Date()) return { success: false, error: 'Este link ha expirado' };
+
+    const viajeRef = db.collection('viajes').doc(inv.viajeId);
+    const viajeDoc = await viajeRef.get();
+    if (!viajeDoc.exists) return { success: false, error: 'Viaje no encontrado' };
+
+    await viajeRef.update({
+      firmaTransportista: {
+        receptor: receptor.trim(),
+        transportista: inv.nombreAgencia,
+        timestamp: new Date().toISOString(),
+        observaciones: observaciones?.trim() ?? null,
+      },
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    // Notificar a admins
+    const { notifyAdmins } = await import('@/app/actions/notifications');
+    await notifyAdmins({
+      mensaje: `Transportista ${inv.nombreAgencia} confirmó entrega del viaje ${inv.viajeId}. Receptor: ${receptor.trim()}`,
+      tipo: 'exito',
+      viajeId: inv.viajeId,
+    }).catch(() => {});
+
+    return { success: true };
+  } catch (error: any) {
+    return { success: false, error: error.message };
+  }
+}
+
 export async function revokeInvitacion(
   invitacionId: string
 ): Promise<{ success: boolean; error?: string }> {
@@ -163,9 +293,11 @@ export async function revokeInvitacion(
 export async function validateToken(token: string): Promise<{
   valid: boolean;
   nombreAgencia?: string;
+  tipo?: 'agente' | 'transportista';
   expiresAt?: string;
   viaje?: {
     contenedor: string;
+    numeroBL: string | null;
     origen: string;
     destino: string;
     estatus: string;
@@ -173,8 +305,12 @@ export async function validateToken(token: string): Promise<{
     progreso: number;
     cuentaEspejoUrl: string | null;
     cartaPorteUrl: string | null;
+    podUrl: string | null;
     datosCartaPorte: any;
+    datosAduanales: any;
+    unidad: any;
     alerta: string | null;
+    firmaTransportista: any;
   };
   error?: string;
 }> {
@@ -202,9 +338,11 @@ export async function validateToken(token: string): Promise<{
   return {
     valid: true,
     nombreAgencia: d.nombreAgencia,
+    tipo: (d.tipo ?? 'agente') as 'agente' | 'transportista',
     expiresAt: expiresAt.toISOString(),
     viaje: {
       contenedor: v.contenedor ?? '—',
+      numeroBL: v.numeroBL ?? null,
       origen: v.origen,
       destino: v.destino,
       estatus: v.estatus,
@@ -214,6 +352,12 @@ export async function validateToken(token: string): Promise<{
       cartaPorteUrl: v.cartaPorteUrl ?? null,
       datosCartaPorte: v.datosCartaPorte ?? null,
       alerta: v.alerta ?? null,
+      // Datos de despacho (visibles para agente)
+      datosAduanales: v.datosAduanales ?? null,
+      unidad: v.unidad ?? null,
+      // Documentos adjuntos
+      podUrl: v.podUrl ?? null,
+      firmaTransportista: v.firmaTransportista ?? null,
     },
   };
 }

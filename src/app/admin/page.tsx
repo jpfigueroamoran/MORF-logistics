@@ -3,11 +3,12 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { provisionNewClient } from '@/app/actions/onboarding';
-import { sendExpedienteToCarrier, getAllViajesOperaciones, getUsuarios, createClienteDirecto, getLeadsFromFirestore, getConversionStats, getViajesParaConciliacion, marcarComisionesSolicitadas, crearViaje, type Viaje, type Usuario, type LeadProspecto, type ConversionStats } from '@/app/actions/operations';
+import { sendExpedienteToCarrier, getAllViajesOperaciones, getUsuarios, createClienteDirecto, getLeadsFromFirestore, getConversionStats, getViajesParaConciliacion, marcarComisionesSolicitadas, crearViaje, actualizarPago, actualizarCostosAdicionales, getNPSStats, guardarPlantilla, getPlantillas, eliminarPlantilla, type Viaje, type Usuario, type LeadProspecto, type ConversionStats, type NPSClienteStat, type PlantillaViaje } from '@/app/actions/operations';
+import { ESTATUSES_PAGO } from '@/lib/tripConstants';
 import { clearSession } from '@/app/actions/session';
 import {
   CheckCircle2, UserPlus, Users, Search, Copy, Loader2,
-  ArrowRight, LayoutDashboard, Truck, Briefcase, Send, MapPin, X, Eye, EyeOff, DollarSign, LogOut, RefreshCw, AlertTriangle, Plus,
+  ArrowRight, LayoutDashboard, Truck, Briefcase, Send, MapPin, X, Eye, EyeOff, DollarSign, LogOut, RefreshCw, AlertTriangle, Plus, BarChart3, BookMarked, Trash2,
 } from 'lucide-react';
 import { Toast, useToast } from '@/components/Toast';
 import NotificationBell from '@/components/NotificationBell';
@@ -48,6 +49,23 @@ export default function AdminPage() {
   const [selectedComisiones, setSelectedComisiones] = useState<Set<string>>(new Set());
   const [isSolicitando, setIsSolicitando] = useState(false);
 
+  // Modal de pago por viaje
+  const [pagoModal, setPagoModal] = useState<Viaje | null>(null);
+  const [pagoForm, setPagoForm] = useState({
+    estatusPago: 'Pendiente',
+    metodoPago: '',
+    referenciaPago: '',
+    montoPagado: 0,
+    fechaPago: '',
+  });
+  const [isSavingPago, setIsSavingPago] = useState(false);
+
+  // Modal costos adicionales
+  const [costosModal, setCostosModal] = useState<Viaje | null>(null);
+  const [costosDemoras, setCostosDemoras] = useState(0);
+  const [costosAdicionales, setCostosAdicionales] = useState(0);
+  const [isSavingCostos, setIsSavingCostos] = useState(false);
+
   const [leads, setLeads] = useState<LeadProspecto[]>([]);
   const [isLoadingLeads, setIsLoadingLeads] = useState(false);
   const [isRefreshingStats, setIsRefreshingStats] = useState(false);
@@ -59,6 +77,7 @@ export default function AdminPage() {
   const [isLoadingViajes, setIsLoadingViajes] = useState(false);
   const [clientes, setClientes] = useState<Usuario[]>([]);
   const [isLoadingClientes, setIsLoadingClientes] = useState(false);
+  const [npsStats, setNpsStats] = useState<NPSClienteStat[]>([]);
 
   const [searchTerm, setSearchTerm] = useState('');
 
@@ -82,6 +101,13 @@ export default function AdminPage() {
     contenedor: '',
     numeroBL: '',
   });
+
+  // Plantillas de viaje
+  const [plantillas, setPlantillas] = useState<PlantillaViaje[]>([]);
+  const [isLoadingPlantillas, setIsLoadingPlantillas] = useState(false);
+  const [guardarComoPlantilla, setGuardarComoPlantilla] = useState(false);
+  const [nombrePlantilla, setNombrePlantilla] = useState('');
+  const [showPlantillasModal, setShowPlantillasModal] = useState(false);
 
   useEffect(() => {
     if (activeTab === 'pipeline' && leads.length === 0) {
@@ -115,8 +141,9 @@ export default function AdminPage() {
     }
     if (activeTab === 'clientes' && clientes.length === 0) {
       setIsLoadingClientes(true);
-      getUsuarios().then(result => {
-        if (result.success && result.data) setClientes(result.data);
+      Promise.all([getUsuarios(), getNPSStats()]).then(([usersResult, npsResult]) => {
+        if (usersResult.success && usersResult.data) setClientes(usersResult.data);
+        if (npsResult.success && npsResult.data) setNpsStats(npsResult.data);
         setIsLoadingClientes(false);
       });
     }
@@ -135,6 +162,66 @@ export default function AdminPage() {
     if (leadsResult.success && leadsResult.data) setLeads(leadsResult.data);
     if (statsResult.success && statsResult.data) setConversionStats(statsResult.data);
     setIsRefreshingStats(false);
+  };
+
+  const handleOpenPagoModal = (viaje: Viaje) => {
+    setPagoModal(viaje);
+    setPagoForm({
+      estatusPago: viaje.estatusPago ?? 'Pendiente',
+      metodoPago: viaje.metodoPago ?? '',
+      referenciaPago: viaje.referenciaPago ?? '',
+      montoPagado: viaje.montoPagado ?? viaje.tarifaCotizada ?? 0,
+      fechaPago: viaje.fechaPago ? viaje.fechaPago.substring(0, 10) : '',
+    });
+  };
+
+  const handleGuardarPago = async () => {
+    if (!pagoModal) return;
+    setIsSavingPago(true);
+    const result = await actualizarPago(pagoModal.id, {
+      estatusPago: pagoForm.estatusPago,
+      metodoPago: pagoForm.metodoPago || undefined,
+      referenciaPago: pagoForm.referenciaPago || undefined,
+      montoPagado: pagoForm.montoPagado || undefined,
+      fechaPago: pagoForm.fechaPago || undefined,
+    });
+    if (result.success) {
+      setComisiones(prev => prev.map(v =>
+        v.id === pagoModal.id ? { ...v, ...pagoForm } : v
+      ));
+      showToast('Pago registrado correctamente.', 'success');
+      setPagoModal(null);
+    } else {
+      showToast(result.error ?? 'Error al guardar pago.', 'error');
+    }
+    setIsSavingPago(false);
+  };
+
+  const handleOpenCostosModal = (viaje: Viaje) => {
+    setCostosModal(viaje);
+    setCostosDemoras(viaje.costosDemoras ?? 0);
+    setCostosAdicionales(viaje.costosAdicionales ?? 0);
+  };
+
+  const handleGuardarCostos = async () => {
+    if (!costosModal) return;
+    setIsSavingCostos(true);
+    const result = await actualizarCostosAdicionales(costosModal.id, costosDemoras, costosAdicionales);
+    if (result.success) {
+      const tarifa = costosModal.tarifaCotizada ?? 0;
+      const costo = costosModal.costoTransporte ?? 0;
+      const nuevaComision = tarifa - costo - costosDemoras - costosAdicionales;
+      setComisiones(prev => prev.map(v =>
+        v.id === costosModal.id
+          ? { ...v, costosDemoras, costosAdicionales, comisionMorf: nuevaComision }
+          : v
+      ));
+      showToast('Costos actualizados.', 'success');
+      setCostosModal(null);
+    } else {
+      showToast(result.error ?? 'Error al guardar costos.', 'error');
+    }
+    setIsSavingCostos(false);
   };
 
   const handleSolicitarComisiones = async () => {
@@ -305,10 +392,196 @@ export default function AdminPage() {
     }
   };
 
+  const handleOpenNuevoViajeWithPlantillas = async () => {
+    handleOpenNuevoViaje();
+    if (plantillas.length === 0) {
+      setIsLoadingPlantillas(true);
+      const r = await getPlantillas();
+      if (r.success && r.data) setPlantillas(r.data);
+      setIsLoadingPlantillas(false);
+    }
+  };
+
+  const handleCargarPlantilla = (p: PlantillaViaje) => {
+    const cliente = clientesForSelect.find(c => c.id === p.clienteId);
+    setNuevoViajeForm({
+      clienteId: p.clienteId,
+      empresa: p.empresa,
+      origen: p.origen,
+      destino: p.destino,
+      tipo: p.tipo,
+      contenedor: '',
+      numeroBL: '',
+    });
+    if (!cliente && clientesForSelect.length === 0) {
+      getUsuarios().then(r => { if (r.success && r.data) setClientesForSelect(r.data.filter(u => u.role === 'cliente')); });
+    }
+  };
+
+  const handleNuevoViajeSubmitConPlantilla = async (e: { preventDefault(): void }) => {
+    await handleNuevoViajeSubmit(e);
+    if (guardarComoPlantilla && nombrePlantilla.trim() && nuevoViajeForm.clienteId) {
+      await guardarPlantilla({
+        nombre: nombrePlantilla.trim(),
+        clienteId: nuevoViajeForm.clienteId,
+        empresa: nuevoViajeForm.empresa,
+        origen: nuevoViajeForm.origen,
+        destino: nuevoViajeForm.destino,
+        tipo: nuevoViajeForm.tipo,
+      }).catch(() => {});
+      setPlantillas([]);
+      setGuardarComoPlantilla(false);
+      setNombrePlantilla('');
+    }
+  };
+
+  const handleEliminarPlantilla = async (id: string) => {
+    await eliminarPlantilla(id);
+    setPlantillas(prev => prev.filter(p => p.id !== id));
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 p-6 md:p-12 font-inter pb-24 relative">
 
       {toast && <Toast message={toast.message} type={toast.type} onDismiss={dismissToast} />}
+
+      {/* MODAL: REGISTRAR PAGO */}
+      {pagoModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-3xl shadow-2xl w-full max-w-md p-8 relative">
+            <button onClick={() => setPagoModal(null)} className="absolute top-4 right-4 text-slate-400 hover:text-slate-700">
+              <X className="w-5 h-5" />
+            </button>
+            <div className="w-12 h-12 bg-emerald-100 rounded-2xl flex items-center justify-center mb-4">
+              <DollarSign className="w-6 h-6 text-emerald-600" />
+            </div>
+            <h2 className="font-montserrat font-bold text-xl text-slate-900 mb-1">Registrar Pago</h2>
+            <p className="text-slate-500 text-sm mb-6">Viaje <span className="font-mono font-bold text-slate-700">{pagoModal.id}</span> — {pagoModal.empresa}</p>
+            <div className="space-y-4">
+              <div>
+                <label className="text-xs font-semibold text-slate-600 uppercase tracking-wider block mb-1">Estatus de Pago</label>
+                <select
+                  value={pagoForm.estatusPago}
+                  onChange={e => setPagoForm(f => ({ ...f, estatusPago: e.target.value }))}
+                  className="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400 bg-slate-50"
+                >
+                  {ESTATUSES_PAGO.map(s => <option key={s} value={s}>{s}</option>)}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-semibold text-slate-600 uppercase tracking-wider block mb-1">Método de Pago</label>
+                  <input
+                    value={pagoForm.metodoPago}
+                    onChange={e => setPagoForm(f => ({ ...f, metodoPago: e.target.value }))}
+                    placeholder="Transferencia, Cheque..."
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400 bg-slate-50"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-slate-600 uppercase tracking-wider block mb-1">Referencia</label>
+                  <input
+                    value={pagoForm.referenciaPago}
+                    onChange={e => setPagoForm(f => ({ ...f, referenciaPago: e.target.value }))}
+                    placeholder="SPEI-12345"
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400 bg-slate-50"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-semibold text-slate-600 uppercase tracking-wider block mb-1">Monto Pagado (MXN)</label>
+                  <div className="relative">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-sm">$</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={pagoForm.montoPagado || ''}
+                      onChange={e => setPagoForm(f => ({ ...f, montoPagado: Number(e.target.value) }))}
+                      placeholder="0"
+                      className="w-full pl-7 pr-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400 bg-slate-50"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-slate-600 uppercase tracking-wider block mb-1">Fecha de Pago</label>
+                  <input
+                    type="date"
+                    value={pagoForm.fechaPago}
+                    onChange={e => setPagoForm(f => ({ ...f, fechaPago: e.target.value }))}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400 bg-slate-50"
+                  />
+                </div>
+              </div>
+              <div className="flex gap-3 pt-2">
+                <button onClick={() => setPagoModal(null)} className="flex-1 py-3 rounded-xl border border-slate-200 text-slate-600 font-semibold hover:bg-slate-50 transition-colors">
+                  Cancelar
+                </button>
+                <button
+                  onClick={handleGuardarPago}
+                  disabled={isSavingPago}
+                  className="flex-1 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white font-semibold py-3 rounded-xl transition-colors flex items-center justify-center gap-2"
+                >
+                  {isSavingPago ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                  Guardar Pago
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: COSTOS ADICIONALES */}
+      {costosModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-3xl shadow-2xl w-full max-w-sm p-8 relative">
+            <button onClick={() => setCostosModal(null)} className="absolute top-4 right-4 text-slate-400 hover:text-slate-700">
+              <X className="w-5 h-5" />
+            </button>
+            <h2 className="font-montserrat font-bold text-xl text-slate-900 mb-1">Costos Adicionales</h2>
+            <p className="text-slate-500 text-sm mb-6 font-mono">{costosModal.id}</p>
+            <div className="space-y-4">
+              <div>
+                <label className="text-xs font-semibold text-slate-600 uppercase tracking-wider block mb-1">Demoras / Demurrage (MXN)</label>
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-sm">$</span>
+                  <input type="number" min={0} value={costosDemoras || ''}
+                    onChange={e => setCostosDemoras(Number(e.target.value))}
+                    className="w-full pl-7 pr-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-amber-400 bg-slate-50" />
+                </div>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-600 uppercase tracking-wider block mb-1">Otros Gastos (casetas, esperas, etc.)</label>
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 font-bold text-sm">$</span>
+                  <input type="number" min={0} value={costosAdicionales || ''}
+                    onChange={e => setCostosAdicionales(Number(e.target.value))}
+                    className="w-full pl-7 pr-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-amber-400 bg-slate-50" />
+                </div>
+              </div>
+              {(costosDemoras > 0 || costosAdicionales > 0) && costosModal.tarifaCotizada && (
+                <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs space-y-1">
+                  <p className="font-bold text-amber-800">Impacto en comisión MORF</p>
+                  <p className="text-amber-700">
+                    ${(costosModal.tarifaCotizada - (costosModal.costoTransporte ?? 0) - costosDemoras - costosAdicionales).toLocaleString('es-MX')} MXN
+                  </p>
+                </div>
+              )}
+              <div className="flex gap-3 pt-2">
+                <button onClick={() => setCostosModal(null)} className="flex-1 py-3 rounded-xl border border-slate-200 text-slate-600 font-semibold hover:bg-slate-50 transition-colors">Cancelar</button>
+                <button
+                  onClick={handleGuardarCostos}
+                  disabled={isSavingCostos}
+                  className="flex-1 bg-amber-600 hover:bg-amber-700 disabled:bg-slate-300 text-white font-semibold py-3 rounded-xl transition-colors flex items-center justify-center gap-2"
+                >
+                  {isSavingCostos ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                  Guardar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* MODAL: CONFIRMACIÓN CONVERTIR LEAD */}
       {leadToConvert && (
@@ -494,7 +767,42 @@ export default function AdminPage() {
               <h2 className="font-montserrat font-bold text-xl text-slate-900">Nuevo Viaje</h2>
               <p className="text-slate-500 text-sm mt-1">Se creará el viaje y el cliente recibirá notificación para aceptarlo y subir su documentación.</p>
             </div>
-            <form onSubmit={handleNuevoViajeSubmit} className="space-y-4">
+            {/* Plantillas guardadas */}
+            {(plantillas.length > 0 || isLoadingPlantillas) && (
+              <div className="mb-4 bg-slate-50 border border-slate-200 rounded-2xl p-4">
+                <div className="flex items-center justify-between mb-2">
+                  <p className="text-xs font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
+                    <BookMarked className="w-3.5 h-3.5" /> Plantillas guardadas
+                  </p>
+                </div>
+                {isLoadingPlantillas ? (
+                  <div className="h-8 bg-slate-200 rounded animate-pulse" />
+                ) : (
+                  <div className="space-y-1.5">
+                    {plantillas.map(p => (
+                      <div key={p.id} className="flex items-center justify-between bg-white border border-slate-200 rounded-xl px-3 py-2">
+                        <button
+                          type="button"
+                          onClick={() => handleCargarPlantilla(p)}
+                          className="text-left flex-1 hover:text-[#7C3AED] transition-colors"
+                        >
+                          <span className="text-sm font-semibold text-slate-700">{p.nombre}</span>
+                          <span className="text-xs text-slate-400 ml-2">{p.origen} → {p.destino}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleEliminarPlantilla(p.id)}
+                          className="text-slate-300 hover:text-red-500 transition-colors ml-2"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+            <form onSubmit={handleNuevoViajeSubmitConPlantilla} className="space-y-4">
               <div>
                 <label className="text-xs font-semibold text-slate-600 uppercase tracking-wider block mb-1">Cliente</label>
                 {isLoadingClientesForSelect ? (
@@ -569,6 +877,26 @@ export default function AdminPage() {
                   className="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#7C3AED] bg-slate-50"
                 />
               </div>
+              {/* Guardar como plantilla */}
+              <div className="pt-1 border-t border-slate-100">
+                <label className="flex items-center gap-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={guardarComoPlantilla}
+                    onChange={e => setGuardarComoPlantilla(e.target.checked)}
+                    className="rounded border-slate-300 text-teal-600 focus:ring-teal-400"
+                  />
+                  <span className="text-xs font-semibold text-slate-600">Guardar como plantilla para uso futuro</span>
+                </label>
+                {guardarComoPlantilla && (
+                  <input
+                    value={nombrePlantilla}
+                    onChange={e => setNombrePlantilla(e.target.value)}
+                    placeholder="Nombre de la plantilla (ej. Veracruz → CDMX Sencillo)"
+                    className="mt-2 w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-teal-400 bg-slate-50"
+                  />
+                )}
+              </div>
               <button
                 type="submit"
                 disabled={isCreatingViaje || !nuevoViajeForm.clienteId}
@@ -590,6 +918,12 @@ export default function AdminPage() {
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <NotificationBell variant="dark" />
+            <Link
+              href="/admin/kpis"
+              className="flex items-center gap-2 bg-white border border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50 px-4 py-2.5 rounded-full font-semibold transition-colors shadow-sm text-sm"
+            >
+              <BarChart3 className="w-4 h-4" /> KPIs
+            </Link>
             <Link
               href="/monitor"
               className="flex items-center gap-2 bg-white border border-slate-200 text-slate-700 hover:border-slate-300 hover:bg-slate-50 px-4 py-2.5 rounded-full font-semibold transition-colors shadow-sm text-sm"
@@ -769,7 +1103,7 @@ export default function AdminPage() {
                     {viajes.length} Activos
                   </span>
                   <button
-                    onClick={handleOpenNuevoViaje}
+                    onClick={handleOpenNuevoViajeWithPlantillas}
                     className="flex items-center gap-1.5 bg-teal-600 hover:bg-teal-700 text-white font-semibold px-4 py-2 rounded-xl text-sm transition-colors shadow-sm"
                   >
                     <Plus className="w-4 h-4" /> Nuevo Viaje
@@ -891,29 +1225,61 @@ export default function AdminPage() {
                       <tr className="border-b border-slate-200 text-slate-500 text-xs uppercase tracking-wider">
                         <th className="pb-3 font-semibold">Empresa</th>
                         <th className="pb-3 font-semibold">Correo</th>
-                        <th className="pb-3 font-semibold text-right">UID (Sistema)</th>
+                        <th className="pb-3 font-semibold text-center">NPS</th>
+                        <th className="pb-3 font-semibold text-center">Días Pago</th>
+                        <th className="pb-3 font-semibold text-right">UID</th>
                       </tr>
                     </thead>
                     <tbody>
                       {filteredClientes.length === 0 ? (
                         <tr>
-                          <td colSpan={3} className="py-8 text-center text-slate-400">No hay clientes registrados o no coinciden con la búsqueda.</td>
+                          <td colSpan={5} className="py-8 text-center text-slate-400">No hay clientes registrados o no coinciden con la búsqueda.</td>
                         </tr>
                       ) : (
-                        filteredClientes.map(c => (
-                          <tr key={c.id} className="border-b border-slate-100 last:border-0 hover:bg-slate-50 transition-colors">
-                            <td className="py-4 font-bold text-slate-800">{c.empresa}</td>
-                            <td className="py-4 text-slate-600 text-sm">{c.email}</td>
-                            <td className="py-4 text-right">
-                              <span className="inline-flex items-center gap-2 bg-slate-100 border border-slate-200 text-slate-600 px-3 py-1 rounded-md text-xs font-mono">
-                                {c.id.substring(0, 8)}...
-                                <button onClick={() => navigator.clipboard.writeText(c.id)} className="hover:text-[#7C3AED] transition-colors" title="Copiar UID">
-                                  <Copy className="w-3 h-3" />
-                                </button>
-                              </span>
-                            </td>
-                          </tr>
-                        ))
+                        filteredClientes.map(c => {
+                          const nps = npsStats.find(n => n.clienteId === c.id);
+                          const diasPago = c.diasPromedioPago;
+                          return (
+                            <tr key={c.id} className="border-b border-slate-100 last:border-0 hover:bg-slate-50 transition-colors">
+                              <td className="py-4 font-bold text-slate-800">{c.empresa}</td>
+                              <td className="py-4 text-slate-600 text-sm">{c.email}</td>
+                              <td className="py-4 text-center">
+                                {nps ? (
+                                  <div className="inline-flex flex-col items-center">
+                                    <span className="text-base font-bold text-amber-500">
+                                      {'★'.repeat(Math.round(nps.promedioNPS))}{'☆'.repeat(5 - Math.round(nps.promedioNPS))}
+                                    </span>
+                                    <span className="text-[10px] text-slate-400">{nps.promedioNPS}/5 · {nps.totalCalificados} viaje{nps.totalCalificados !== 1 ? 's' : ''}</span>
+                                  </div>
+                                ) : (
+                                  <span className="text-slate-300 text-xs">Sin calificar</span>
+                                )}
+                              </td>
+                              <td className="py-4 text-center">
+                                {diasPago !== null && diasPago !== undefined ? (
+                                  <span className={`inline-flex items-center gap-1 text-xs font-bold px-2 py-0.5 rounded-full ${
+                                    diasPago <= 7 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                    : diasPago <= 15 ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                                    : 'bg-red-50 text-red-700 border border-red-200'
+                                  }`}>
+                                    {diasPago}d
+                                    {c.totalPagos && <span className="text-[9px] opacity-70">/{c.totalPagos} pagos</span>}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-300 text-xs">—</span>
+                                )}
+                              </td>
+                              <td className="py-4 text-right">
+                                <span className="inline-flex items-center gap-2 bg-slate-100 border border-slate-200 text-slate-600 px-3 py-1 rounded-md text-xs font-mono">
+                                  {c.id.substring(0, 8)}...
+                                  <button onClick={() => navigator.clipboard.writeText(c.id)} className="hover:text-[#7C3AED] transition-colors" title="Copiar UID">
+                                    <Copy className="w-3 h-3" />
+                                  </button>
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })
                       )}
                     </tbody>
                   </table>
@@ -949,7 +1315,7 @@ export default function AdminPage() {
                 </div>
               ) : (
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
+                  <table className="w-full text-left border-collapse min-w-[900px]">
                     <thead>
                       <tr className="border-b border-slate-200 text-slate-500 text-xs uppercase tracking-wider">
                         <th className="pb-3 w-10">
@@ -957,33 +1323,115 @@ export default function AdminPage() {
                         </th>
                         <th className="pb-3 font-semibold">ID Viaje</th>
                         <th className="pb-3 font-semibold">Cliente</th>
-                        <th className="pb-3 font-semibold">Fecha Cierre</th>
-                        <th className="pb-3 font-semibold text-right">Tarifa ($)</th>
-                        <th className="pb-3 font-semibold text-right">Costo ($)</th>
+                        <th className="pb-3 font-semibold">Cierre</th>
+                        <th className="pb-3 font-semibold text-right">Tarifa</th>
+                        <th className="pb-3 font-semibold text-right">Costo</th>
+                        <th className="pb-3 font-semibold text-right text-amber-600">Extras</th>
                         <th className="pb-3 font-semibold text-right text-[#7C3AED]">Comisión</th>
+                        <th className="pb-3 font-semibold text-center">Pago</th>
+                        <th className="pb-3 font-semibold text-right text-slate-400">$/km</th>
+                        <th className="pb-3 font-semibold text-right text-slate-400">P&L</th>
+                        <th className="pb-3 font-semibold text-right">Acciones</th>
                       </tr>
                     </thead>
                     <tbody>
                       {comisiones.length === 0 ? (
                         <tr>
-                          <td colSpan={7} className="py-8 text-center text-slate-400">No hay comisiones pendientes de conciliar.</td>
+                          <td colSpan={12} className="py-8 text-center text-slate-400">No hay comisiones pendientes de conciliar.</td>
                         </tr>
                       ) : (
-                        comisiones.map(v => (
-                          <tr key={v.id} className="border-b border-slate-100 last:border-0 hover:bg-slate-50 transition-colors">
-                            <td className="py-4">
-                              <input type="checkbox" checked={selectedComisiones.has(v.id)} onChange={() => toggleComision(v.id)} className="rounded border-slate-300 text-[#7C3AED] focus:ring-[#7C3AED]" />
-                            </td>
-                            <td className="py-4 font-mono text-xs font-bold text-slate-700 bg-slate-100 px-2 rounded w-max">{v.id}</td>
-                            <td className="py-4 font-bold text-slate-800">{v.empresa || v.clienteId}</td>
-                            <td className="py-4 text-slate-600 text-sm">{v.fechaCierreFinanciero ? new Date(v.fechaCierreFinanciero).toLocaleDateString() : '—'}</td>
-                            <td className="py-4 text-right font-medium text-slate-600">{(v.tarifaCotizada || 0).toLocaleString('es-MX')}</td>
-                            <td className="py-4 text-right font-medium text-slate-600">{(v.costoTransporte || 0).toLocaleString('es-MX')}</td>
-                            <td className="py-4 text-right font-bold text-[#7C3AED]">{(v.comisionMorf || 0).toLocaleString('es-MX')}</td>
-                          </tr>
-                        ))
+                        comisiones.map(v => {
+                          const pagoColor = v.estatusPago === 'Pagado' ? 'bg-emerald-100 text-emerald-700'
+                            : v.estatusPago === 'Parcial' ? 'bg-amber-100 text-amber-700'
+                            : v.estatusPago === 'Disputado' ? 'bg-red-100 text-red-700'
+                            : 'bg-slate-100 text-slate-500';
+                          const extras = (v.costosDemoras ?? 0) + (v.costosAdicionales ?? 0);
+                          return (
+                            <tr key={v.id} className={`border-b border-slate-100 last:border-0 hover:bg-slate-50 transition-colors ${v.estatusPago === 'Pagado' ? 'opacity-60' : ''}`}>
+                              <td className="py-3">
+                                <input type="checkbox" checked={selectedComisiones.has(v.id)} onChange={() => toggleComision(v.id)} className="rounded border-slate-300 text-[#7C3AED] focus:ring-[#7C3AED]" />
+                              </td>
+                              <td className="py-3">
+                                <span className="font-mono text-xs font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded">{v.id}</span>
+                              </td>
+                              <td className="py-3 font-bold text-slate-800 text-sm">{v.empresa || v.clienteId}</td>
+                              <td className="py-3 text-slate-500 text-xs">{v.fechaCierreFinanciero ? new Date(v.fechaCierreFinanciero).toLocaleDateString('es-MX', { day: '2-digit', month: 'short' }) : '—'}</td>
+                              <td className="py-3 text-right text-sm font-medium text-slate-600">${(v.tarifaCotizada || 0).toLocaleString('es-MX')}</td>
+                              <td className="py-3 text-right text-sm font-medium text-slate-600">${(v.costoTransporte || 0).toLocaleString('es-MX')}</td>
+                              <td className="py-3 text-right text-sm">
+                                {extras > 0
+                                  ? <span className="text-amber-600 font-semibold">${extras.toLocaleString('es-MX')}</span>
+                                  : <span className="text-slate-300">—</span>}
+                              </td>
+                              <td className="py-3 text-right font-bold text-[#7C3AED]">${(v.comisionMorf || 0).toLocaleString('es-MX')}</td>
+                              <td className="py-3 text-center">
+                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${pagoColor}`}>
+                                  {v.estatusPago ?? 'Pendiente'}
+                                </span>
+                                {v.fechaPago && (
+                                  <p className="text-[10px] text-slate-400 mt-0.5">{new Date(v.fechaPago).toLocaleDateString('es-MX', { day: '2-digit', month: 'short' })}</p>
+                                )}
+                              </td>
+                              <td className="py-3 text-right text-xs text-slate-400">
+                                {v.costoPorKm ? `$${v.costoPorKm.toFixed(2)}` : '—'}
+                              </td>
+                              <td className="py-3 text-right">
+                                {(v as any).margenReal !== undefined && (v as any).margenReal !== null ? (
+                                  <div className="flex flex-col items-end">
+                                    <span className={`text-xs font-bold ${(v as any).margenReal >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>
+                                      ${(v as any).margenReal.toLocaleString('es-MX')}
+                                    </span>
+                                    {(v as any).margenRealPct !== null && (
+                                      <span className={`text-[10px] ${(v as any).margenRealPct >= 10 ? 'text-emerald-400' : (v as any).margenRealPct >= 5 ? 'text-amber-400' : 'text-red-400'}`}>
+                                        {(v as any).margenRealPct}%
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : <span className="text-slate-300 text-xs">—</span>}
+                              </td>
+                              <td className="py-3">
+                                <div className="flex justify-end gap-1.5">
+                                  <button
+                                    onClick={() => handleOpenCostosModal(v)}
+                                    className="text-[10px] font-bold px-2 py-1 rounded-lg bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 transition-colors"
+                                    title="Registrar costos adicionales"
+                                  >
+                                    +Costos
+                                  </button>
+                                  <button
+                                    onClick={() => handleOpenPagoModal(v)}
+                                    className="text-[10px] font-bold px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 transition-colors"
+                                    title="Registrar pago"
+                                  >
+                                    Pago
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
                       )}
                     </tbody>
+                    {comisiones.length > 0 && (
+                      <tfoot>
+                        <tr className="border-t-2 border-slate-200">
+                          <td colSpan={4} className="pt-3 text-xs font-bold text-slate-500 uppercase tracking-wider">Totales seleccionados</td>
+                          <td className="pt-3 text-right text-sm font-bold text-slate-700">
+                            ${comisiones.filter(v => selectedComisiones.has(v.id)).reduce((s, v) => s + (v.tarifaCotizada ?? 0), 0).toLocaleString('es-MX')}
+                          </td>
+                          <td className="pt-3 text-right text-sm font-bold text-slate-700">
+                            ${comisiones.filter(v => selectedComisiones.has(v.id)).reduce((s, v) => s + (v.costoTransporte ?? 0), 0).toLocaleString('es-MX')}
+                          </td>
+                          <td className="pt-3 text-right text-sm font-bold text-amber-600">
+                            ${comisiones.filter(v => selectedComisiones.has(v.id)).reduce((s, v) => s + (v.costosDemoras ?? 0) + (v.costosAdicionales ?? 0), 0).toLocaleString('es-MX')}
+                          </td>
+                          <td className="pt-3 text-right text-sm font-bold text-[#7C3AED]">
+                            ${comisiones.filter(v => selectedComisiones.has(v.id)).reduce((s, v) => s + (v.comisionMorf ?? 0), 0).toLocaleString('es-MX')}
+                          </td>
+                          <td colSpan={4} />
+                        </tr>
+                      </tfoot>
+                    )}
                   </table>
                 </div>
               )}

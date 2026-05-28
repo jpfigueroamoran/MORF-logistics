@@ -5,12 +5,13 @@ import {
   PackageCheck, MapPin, Navigation, FileText, Download, CheckCircle2,
   AlertCircle, BarChart3, Truck, Building,
   Settings, X, PiggyBank, Map, Satellite,
-  Users, Copy, Check, Link as LinkIcon, Loader2, Activity, CalendarCheck,
+  Users, Copy, Check, Link as LinkIcon, Loader2, Activity, CalendarCheck, Pencil,
 } from 'lucide-react';
 import TrackingView from '@/components/TrackingView';
 import CartaPorteForm from '@/components/CartaPorteForm';
 import { Toast, useToast } from '@/components/Toast';
-import { getMyViajes, type Viaje } from '@/app/actions/operations';
+import { getMyViajes, submitNPS, confirmarRecepcion, type Viaje } from '@/app/actions/operations';
+import type { CartaPorteData } from '@/app/actions/cartaPorte';
 import {
   createInvitacion, getInvitacionActiva, revokeInvitacion,
   type DuracionHoras, type InvitacionData,
@@ -27,6 +28,13 @@ function formatFecha(iso: string | null | undefined): string {
 
 function formatMXN(n: number) {
   return n.toLocaleString('es-MX', { style: 'currency', currency: 'MXN', maximumFractionDigits: 0 });
+}
+
+function formatDuracion(minutos: number | null | undefined): string {
+  if (!minutos || minutos <= 0) return '—';
+  const h = Math.floor(minutos / 60);
+  const m = minutos % 60;
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 
 function calcularAhorros(viajes: Viaje[], costoPorDia: number): { total: number; detalles: { id: string; dias: number; ahorro: number }[] } {
@@ -123,6 +131,21 @@ export default function DashboardPage() {
 
   const { toast, showToast, dismissToast } = useToast();
 
+  // Edición de instrucciones de embarque
+  const [editingCartaPorteId, setEditingCartaPorteId] = useState<string | null>(null);
+
+  // Confirmación de recepción
+  const [firmaModal, setFirmaModal] = useState<string | null>(null); // viajeId
+  const [firmaReceptor, setFirmaReceptor] = useState('');
+  const [isConfirmandoFirma, setIsConfirmandoFirma] = useState(false);
+
+  // NPS post-entrega
+  const [npsViajeId, setNpsViajeId] = useState<string | null>(null);
+  const [npsCalificacion, setNpsCalificacion] = useState(0);
+  const [npsComentario, setNpsComentario] = useState('');
+  const [isSubmittingNPS, setIsSubmittingNPS] = useState(false);
+  const [npsEnviados, setNpsEnviados] = useState<Set<string>>(new Set());
+
   const loadTrips = async () => {
     const result = await getMyViajes();
     if (result.success && result.data) {
@@ -204,13 +227,29 @@ export default function DashboardPage() {
     return h > 0 ? `${h}h ${m}m restantes` : `${m}m restantes`;
   };
 
-  const handleCartaPorteSuccess = (tripId: string) => {
-    setTrips(prev => prev.map(t =>
-      t.id === tripId
-        ? { ...t, estatus: t.datosCartaPorte?.fechaHoraCita ? 'Cita Registrada' : 'Documentación Recibida', datosCartaPorte: { ...t.datosCartaPorte, _submitted: true } }
-        : t
-    ));
-    showToast('Instrucciones de embarque enviadas. MORF Logistics ha sido notificado.', 'success');
+  const handleSubmitNPS = async () => {
+    if (!npsViajeId || npsCalificacion === 0) return;
+    setIsSubmittingNPS(true);
+    const result = await submitNPS(npsViajeId, npsCalificacion, npsComentario.trim() || undefined);
+    if (result.success) {
+      setNpsEnviados(prev => new Set([...prev, npsViajeId]));
+      setTrips(prev => prev.map(t =>
+        t.id === npsViajeId ? { ...t, calificacionCliente: npsCalificacion, comentarioCliente: npsComentario.trim() || null } : t
+      ));
+      showToast('¡Gracias por tu calificación!', 'success');
+      setNpsViajeId(null);
+      setNpsCalificacion(0);
+      setNpsComentario('');
+    } else {
+      showToast(result.error ?? 'Error al enviar calificación', 'error');
+    }
+    setIsSubmittingNPS(false);
+  };
+
+  const handleCartaPorteSuccess = (tripId: string, wasEdit = false) => {
+    setEditingCartaPorteId(null);
+    loadTrips(); // recarga para obtener datos actualizados del servidor
+    showToast(wasEdit ? 'Instrucciones actualizadas correctamente.' : 'Instrucciones de embarque enviadas. MORF Logistics ha sido notificado.', 'success');
   };
 
   const handleGuardarCosto = () => {
@@ -219,10 +258,73 @@ export default function DashboardPage() {
     setShowConfig(false);
   };
 
+  const handleConfirmarRecepcion = async () => {
+    if (!firmaModal || !firmaReceptor.trim()) return;
+    setIsConfirmandoFirma(true);
+    const result = await confirmarRecepcion(firmaModal, firmaReceptor.trim());
+    setIsConfirmandoFirma(false);
+    if (result.success) {
+      setTrips(prev => prev.map(t =>
+        t.id === firmaModal
+          ? { ...t, firmaEntrega: { receptor: firmaReceptor.trim(), timestamp: new Date().toISOString(), confirmadoPorCliente: true } }
+          : t
+      ));
+      showToast('Recepción confirmada. MORF Logistics ha sido notificado.', 'success');
+      setFirmaModal(null);
+      setFirmaReceptor('');
+    } else {
+      showToast(result.error ?? 'Error al confirmar recepción.', 'error');
+    }
+  };
+
+  // Viajes entregados sin firma, para el widget
+  const entregadosSinFirma = historialViajes.filter(t => !t.firmaEntrega?.confirmadoPorCliente);
+
   return (
     <div className="min-h-screen bg-slate-50 font-sans pb-20">
 
       {toast && <Toast message={toast.message} type={toast.type} onDismiss={dismissToast} />}
+
+      {/* MODAL: CONFIRMAR RECEPCIÓN */}
+      {firmaModal && (
+        <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden">
+            <div className="bg-gradient-to-r from-emerald-500 to-teal-500 p-6">
+              <CheckCircle2 className="w-10 h-10 text-white mb-2" />
+              <h2 className="font-bold text-xl text-white">Confirmar Recepción</h2>
+              <p className="text-emerald-100 text-sm mt-1">Viaje <span className="font-mono font-bold">{firmaModal}</span></p>
+            </div>
+            <div className="p-6 space-y-4">
+              <p className="text-slate-600 text-sm">Ingresa el nombre completo de la persona que recibió la mercancía en destino.</p>
+              <div>
+                <label className="text-xs font-bold text-slate-500 uppercase tracking-wider block mb-1.5">Nombre del receptor *</label>
+                <input
+                  type="text"
+                  value={firmaReceptor}
+                  onChange={e => setFirmaReceptor(e.target.value)}
+                  placeholder="Ej. María López García"
+                  className="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400"
+                  autoFocus
+                />
+              </div>
+              <p className="text-xs text-slate-400">Al confirmar, se registra un acuse de recepción con fecha y hora. Este dato queda en el expediente del viaje.</p>
+              <div className="flex gap-3">
+                <button onClick={() => { setFirmaModal(null); setFirmaReceptor(''); }}
+                  className="flex-1 py-3 rounded-xl border border-slate-200 text-slate-600 font-semibold hover:bg-slate-50 transition-colors text-sm">
+                  Cancelar
+                </button>
+                <button
+                  onClick={handleConfirmarRecepcion}
+                  disabled={isConfirmandoFirma || !firmaReceptor.trim()}
+                  className="flex-1 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold py-3 rounded-xl transition-colors flex items-center justify-center gap-2 text-sm">
+                  {isConfirmandoFirma ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                  Confirmar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* MODAL INVITACIÓN AGENCIA */}
       {invModal && (
@@ -544,7 +646,15 @@ export default function DashboardPage() {
                       {/* Documentación pendiente — show CartaPorteForm */}
                       {needsCartaPorte ? (
                         <div className="mt-6 border-t border-slate-100 pt-6">
-                          <CartaPorteForm viajeId={trip.id} onSuccess={() => handleCartaPorteSuccess(trip.id)} />
+                          <CartaPorteForm viajeId={trip.id} onSuccess={() => handleCartaPorteSuccess(trip.id, false)} />
+                        </div>
+                      ) : editingCartaPorteId === trip.id ? (
+                        <div className="mt-6 border-t border-slate-100 pt-6">
+                          <CartaPorteForm
+                            viajeId={trip.id}
+                            initialData={trip.datosCartaPorte as CartaPorteData}
+                            onSuccess={() => handleCartaPorteSuccess(trip.id, true)}
+                          />
                         </div>
                       ) : (
                         <>
@@ -575,6 +685,16 @@ export default function DashboardPage() {
                               </div>
                             )}
                             <div className="flex flex-col sm:flex-row justify-between items-center gap-4">
+                              {/* Unidad y chofer — visible cuando está en tránsito */}
+                              {trip.unidad && (
+                                <div className="flex flex-wrap gap-2 text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 w-full">
+                                  <span className="flex items-center gap-1 font-semibold text-slate-700">
+                                    <Truck className="w-3 h-3 text-purple-500" /> {trip.unidad.placa}
+                                  </span>
+                                  {trip.unidad.tipoUnidad && <span className="text-slate-400">· {trip.unidad.tipoUnidad}</span>}
+                                  {trip.unidad.nombreChofer && <span className="text-slate-500">· Chofer: <span className="font-medium">{trip.unidad.nombreChofer}</span></span>}
+                                </div>
+                              )}
                               {trip.alerta ? (
                                 <div className="flex items-center gap-2 text-amber-600 text-sm font-medium bg-amber-50 px-3 py-1.5 rounded-lg w-full sm:w-auto">
                                   <AlertCircle className="w-4 h-4" /> {trip.alerta}
@@ -615,6 +735,27 @@ export default function DashboardPage() {
                               </div>
                             </div>
                           </div>
+
+                          {/* Instrucciones enviadas + botón editar */}
+                          {trip.datosCartaPorte && (
+                            <div className="mt-4 pt-4 border-t border-slate-100 flex items-center justify-between">
+                              <div className="flex items-center gap-1.5 text-xs text-emerald-600 font-semibold">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                Instrucciones enviadas
+                                {trip.datosCartaPorte._version > 1 && (
+                                  <span className="text-emerald-400 font-normal">· v{trip.datosCartaPorte._version}</span>
+                                )}
+                              </div>
+                              {!['Cargado','Camino a Recinto Fiscal','Liberado','Iniciando Ruta','Entregado','Cancelado'].includes(trip.estatus) && (
+                                <button
+                                  onClick={() => setEditingCartaPorteId(trip.id)}
+                                  className="flex items-center gap-1 text-xs font-semibold text-purple-600 hover:text-purple-800 transition-colors"
+                                >
+                                  <Pencil className="w-3 h-3" /> Editar instrucciones
+                                </button>
+                              )}
+                            </div>
+                          )}
 
                           {(trip.cartaPorteUrl || trip.datosCartaPorte?.facturaFileName) && (
                             <div className="mt-4 pt-4 border-t border-slate-100">
@@ -702,6 +843,99 @@ export default function DashboardPage() {
           </section>
         </div>
 
+        {/* WIDGET NPS — viajes recientes sin calificar */}
+        {(() => {
+          const sinCalificar = historialViajes.filter(t =>
+            t.calificacionCliente === null || t.calificacionCliente === undefined
+          ).filter(t => !npsEnviados.has(t.id)).slice(0, 3);
+          if (sinCalificar.length === 0) return null;
+          return (
+            <section>
+              <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2 mb-4">
+                ★ Califica tu Servicio
+              </h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {sinCalificar.map(trip => (
+                  <div key={trip.id} className="bg-white rounded-2xl border border-amber-200 shadow-sm p-5 space-y-3">
+                    <div>
+                      <p className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Viaje completado</p>
+                      <p className="font-semibold text-slate-900">{trip.contenedor}</p>
+                      <p className="text-xs text-slate-500">{trip.origen} → {trip.destino}</p>
+                    </div>
+                    {npsViajeId === trip.id ? (
+                      <div className="space-y-3">
+                        {/* Estrellas */}
+                        <div className="flex gap-1 justify-center">
+                          {[1,2,3,4,5].map(n => (
+                            <button
+                              key={n}
+                              onClick={() => setNpsCalificacion(n)}
+                              className={`text-2xl transition-transform hover:scale-110 ${n <= npsCalificacion ? 'text-amber-400' : 'text-slate-200'}`}
+                            >★</button>
+                          ))}
+                        </div>
+                        <textarea
+                          value={npsComentario}
+                          onChange={e => setNpsComentario(e.target.value)}
+                          placeholder="Comentario opcional..."
+                          rows={2}
+                          className="w-full px-3 py-2 text-xs border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-amber-400 resize-none"
+                        />
+                        <div className="flex gap-2">
+                          <button onClick={() => setNpsViajeId(null)} className="flex-1 py-1.5 text-xs font-semibold border border-slate-200 rounded-lg text-slate-500 hover:bg-slate-50">
+                            Cancelar
+                          </button>
+                          <button
+                            onClick={handleSubmitNPS}
+                            disabled={isSubmittingNPS || npsCalificacion === 0}
+                            className="flex-1 py-1.5 text-xs font-semibold bg-amber-500 hover:bg-amber-600 text-white rounded-lg disabled:opacity-40 transition-colors flex items-center justify-center gap-1"
+                          >
+                            {isSubmittingNPS ? <Loader2 className="w-3 h-3 animate-spin" /> : '★'} Enviar
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        onClick={() => { setNpsViajeId(trip.id); setNpsCalificacion(0); setNpsComentario(''); }}
+                        className="w-full py-2 text-sm font-semibold bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 rounded-xl transition-colors"
+                      >
+                        Calificar este servicio
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+          );
+        })()}
+
+        {/* WIDGET: CONFIRMAR RECEPCIÓN */}
+        {entregadosSinFirma.length > 0 && (
+          <section>
+            <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2 mb-4">
+              <CheckCircle2 className="w-5 h-5 text-emerald-500" /> Confirmar Recepción
+            </h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {entregadosSinFirma.slice(0, 3).map(trip => (
+                <div key={trip.id} className="bg-white rounded-2xl border border-emerald-200 shadow-sm p-5 space-y-3">
+                  <div>
+                    <p className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">Pendiente de confirmación</p>
+                    <p className="font-semibold text-slate-900">{trip.contenedor}</p>
+                    <p className="text-xs text-slate-500 mt-0.5">{trip.origen} → {trip.destino}</p>
+                  </div>
+                  <p className="text-xs text-slate-500">La mercancía fue marcada como entregada. Por favor confirma quién la recibió en destino.</p>
+                  <button
+                    onClick={() => { setFirmaModal(trip.id); setFirmaReceptor(''); }}
+                    className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 rounded-xl text-sm transition-colors flex items-center justify-center gap-2"
+                  >
+                    <CheckCircle2 className="w-4 h-4" /> Confirmar recepción
+                  </button>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
         {/* SECCIÓN 3: HISTORIAL */}
         <section className="pt-4">
           <div className="flex justify-between items-center mb-6">
@@ -728,7 +962,8 @@ export default function DashboardPage() {
                       <tr className="bg-slate-50 border-b border-slate-200">
                         <th className="py-4 px-6 text-xs font-semibold text-slate-500 uppercase tracking-wider">Viaje / Entrega</th>
                         <th className="py-4 px-6 text-xs font-semibold text-slate-500 uppercase tracking-wider">Ruta</th>
-                        <th className="py-4 px-6 text-xs font-semibold text-slate-500 uppercase tracking-wider">Estatus</th>
+                        <th className="py-4 px-6 text-xs font-semibold text-slate-500 uppercase tracking-wider">ETA</th>
+                        <th className="py-4 px-6 text-xs font-semibold text-slate-500 uppercase tracking-wider">Duración</th>
                         <th className="py-4 px-6 text-xs font-semibold text-slate-500 uppercase tracking-wider">Ahorro</th>
                         <th className="py-4 px-6 text-xs font-semibold text-slate-500 uppercase tracking-wider text-right">Documentos</th>
                       </tr>
@@ -741,6 +976,12 @@ export default function DashboardPage() {
                             <td className="py-4 px-6">
                               <p className="font-semibold text-slate-900">{trip.id}</p>
                               <p className="text-sm text-slate-500">{formatFecha(trip.fechaSalidaReal ?? trip.createdAt)}</p>
+                              {trip.unidad?.placa && (
+                                <p className="text-xs text-slate-400 mt-0.5 flex items-center gap-1">
+                                  <Truck className="w-3 h-3" /> {trip.unidad.placa}
+                                  {trip.unidad.nombreChofer && ` · ${trip.unidad.nombreChofer}`}
+                                </p>
+                              )}
                             </td>
                             <td className="py-4 px-6">
                               <p className="text-sm text-slate-700 font-medium">{trip.origen} → {trip.destino}</p>
@@ -750,10 +991,16 @@ export default function DashboardPage() {
                               </p>
                             </td>
                             <td className="py-4 px-6">
-                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-emerald-50 text-emerald-700">
-                                <div className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                                Entregado
-                              </span>
+                              {trip.cumplioETA !== null && trip.cumplioETA !== undefined ? (
+                                <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-bold ${trip.cumplioETA ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-600'}`}>
+                                  {trip.cumplioETA ? '✓ A tiempo' : '✗ Tarde'}
+                                </span>
+                              ) : (
+                                <span className="text-slate-300 text-xs">—</span>
+                              )}
+                            </td>
+                            <td className="py-4 px-6">
+                              <span className="text-sm font-medium text-slate-600">{formatDuracion(trip.duracionRealMinutos)}</span>
                             </td>
                             <td className="py-4 px-6">
                               {detalle && detalle.ahorro > 0 ? (
@@ -783,6 +1030,33 @@ export default function DashboardPage() {
                                   <span className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-50 border border-slate-200 text-slate-300 rounded-lg text-xs font-semibold cursor-not-allowed">
                                     <Download className="w-3.5 h-3.5" /> POD
                                   </span>
+                                )}
+                                {(trip.podFotos ?? []).length > 0 && (
+                                  <span className="flex items-center gap-1 px-3 py-1.5 bg-teal-50 border border-teal-200 text-teal-600 rounded-lg text-xs font-semibold">
+                                    <Download className="w-3.5 h-3.5" /> {(trip.podFotos ?? []).length} foto{(trip.podFotos ?? []).length !== 1 ? 's' : ''}
+                                  </span>
+                                )}
+                                {trip.seguro && (
+                                  <span className="flex items-center gap-1 px-3 py-1.5 bg-indigo-50 border border-indigo-200 text-indigo-600 rounded-lg text-xs font-semibold" title={`${trip.seguro.aseguradora} · ${trip.seguro.numeroPoliza}`}>
+                                    <FileText className="w-3.5 h-3.5" /> Seguro
+                                  </span>
+                                )}
+                                {trip.calificacionCliente && (
+                                  <span className="flex items-center gap-0.5 px-2 py-1.5 bg-amber-50 border border-amber-200 text-amber-600 rounded-lg text-xs font-bold">
+                                    {'★'.repeat(trip.calificacionCliente)}
+                                  </span>
+                                )}
+                                {trip.firmaEntrega?.confirmadoPorCliente ? (
+                                  <span className="flex items-center gap-1 px-2 py-1.5 bg-emerald-50 border border-emerald-200 text-emerald-700 rounded-lg text-xs font-bold" title={`Receptor: ${trip.firmaEntrega.receptor}`}>
+                                    <CheckCircle2 className="w-3.5 h-3.5" /> Recibido
+                                  </span>
+                                ) : (
+                                  <button
+                                    onClick={() => { setFirmaModal(trip.id); setFirmaReceptor(''); }}
+                                    className="flex items-center gap-1 px-2 py-1.5 bg-slate-50 border border-slate-200 text-slate-500 hover:border-emerald-300 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg text-xs font-semibold transition-colors"
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5" /> Confirmar
+                                  </button>
                                 )}
                               </div>
                             </td>
